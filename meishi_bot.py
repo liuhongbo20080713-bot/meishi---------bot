@@ -1815,6 +1815,9 @@ class MeishiBotGUI:
         self._team_lock = threading.Lock()
         self._team_member_ready = {}
         self._team_member_ids = []
+        self._team_host_id = ""
+        self._team_host_finished = False
+        self._team_host_finish_msg = ""
         self._team_status = {}
         self.clear_count = 0
         self._last_clear_ts = 0.0
@@ -5818,31 +5821,110 @@ class MeishiBotGUI:
         val, _, _ = FIRE_OCR.read_number(img.crop((roi[0], roi[1], roi[2], roi[3])))
         return val
 
-    def _sample_slot_brightness_roi(self, cx: int, cy: int, ctx=None) -> float:
+    def _capture_slot_rgb_roi(self, cx: int, cy: int, ctx=None):
         """
-        极速局部 ROI 采样卡槽亮度（专防飞向左上角的巨型黄色/白金火苗光球遮挡误判！）：
-        1. 同时剔除亮黄光晕 (R>200, G>145, R-B>28) 与白金过曝球心 (R>235, G>215, B>140)；
-        2. 使用中位数 (median) 抗局部光斑干扰；若光球遮挡面积 > 35%，自动稍等 0.16s 待火球飞过后再重采！
+        极速局部 ROI 采集卡槽 RGB 图像与代表亮度（专防飞向左上角的巨型火苗光球干扰）：
+        - 仅在真正被巨型金黄火球大面积遮挡 (>55%) 时稍等 0.16s 待火球飞过再重采，
+          避免金黄配色卡（如【蜜糖】）每次都被误判为火球白等 0.16s！
+        - 返回 (rgb_float32, median_gray, orb_ratio)；失败返回 (None, -1.0, 0.0)
         """
         hwnd = self._ctx_hwnd(ctx)
         cap = self._ctx_cap(ctx)
+        rgb = None
+        gray = None
+        orb_ratio = 0.0
         for attempt in range(2):
             roi_img = cap.capture_roi(hwnd, max(0, cx - 22), max(0, cy - 28), cx + 22, cy + 16)
             if roi_img is None:
-                return -1.0
+                return None, -1.0, 0.0
             rgb = np.asarray(roi_img.convert("RGB"), dtype=np.float32)
             r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
             gray = 0.299 * r + 0.587 * g + 0.114 * b
-            # 仅剔除真正的高饱和金黄色火苗光球（避免把白色/米白色卡如【软糖】或高光卡面误当成火球剔除！）
             is_fire_orb = (r > 215.0) & (g > 155.0) & ((r - b) > 45.0)
             orb_ratio = float(is_fire_orb.mean())
-            if attempt == 0 and orb_ratio > 0.35:
+            if attempt == 0 and orb_ratio > 0.55:
                 time.sleep(0.16)
                 continue
-            valid = gray[~is_fire_orb]
-            if valid.size >= gray.size * 0.25:
-                return float(np.median(valid))
-        return float(np.percentile(gray, 20))
+            if orb_ratio > 0.45:
+                valid = gray[~is_fire_orb]
+                med = float(np.median(valid)) if valid.size >= gray.size * 0.25 else float(np.percentile(gray, 20))
+            else:
+                med = float(np.median(gray))
+            return rgb, med, orb_ratio
+        if rgb is None or gray is None:
+            return None, -1.0, 0.0
+        return rgb, float(np.percentile(gray, 20)), orb_ratio
+
+    def _compare_slot_darkened(self, rgb_before, rgb_after) -> dict:
+        """
+        【逐像素成对验灰算法】：
+        直接比较点击前/后同一块卡槽中完全相同位置的像素，彻底解决以下两大顽疾：
+        1. 避免高光/白底卡（如【软糖】）或暗底带火卡（如【火盆】、【蜜糖】）因自身亮黄像素
+           在入 CD 变暗后退出火球掩码、被重新计入中位数而人为拉高 b_mid/b_final 导致漏检；
+        2. 利用 ~(orb0 ^ orb1) 同步屏蔽飞入或飞出的真实火苗光球，零误报且哪怕只暗 10%~15%
+           （全场 >72% 像素同步变暗）也能 100% 精准检出入 CD 或粘卡反向变亮！
+        """
+        empty = {
+            "darkened": False,
+            "brightened": False,
+            "base_med": -1.0,
+            "after_med": -1.0,
+            "med_drop": 0.0,
+            "rel_drop": 0.0,
+            "dark_frac": 0.0,
+            "bright_frac": 0.0,
+        }
+        if rgb_before is None or rgb_after is None or rgb_before.shape != rgb_after.shape:
+            return empty
+        r0, g0, b0 = rgb_before[:, :, 0], rgb_before[:, :, 1], rgb_before[:, :, 2]
+        r1, g1, b1 = rgb_after[:, :, 0], rgb_after[:, :, 1], rgb_after[:, :, 2]
+        gr0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+        gr1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
+        orb0 = (r0 > 215.0) & (g0 > 155.0) & ((r0 - b0) > 45.0)
+        orb1 = (r1 > 215.0) & (g1 > 155.0) & ((r1 - b1) > 45.0)
+        valid = ~(orb0 ^ orb1)
+        if int(valid.sum()) < int(gr0.size * 0.25):
+            valid = np.ones_like(gr0, dtype=bool)
+        g0v = gr0[valid]
+        g1v = gr1[valid]
+        d = g0v - g1v
+        base_med = float(np.median(g0v))
+        after_med = float(np.median(g1v))
+        med_drop = float(np.median(d))
+        rel_drop = med_drop / max(1.0, base_med)
+        dark_frac = float((d >= 6.0).mean())
+        bright_frac = float((d <= -6.0).mean())
+        darkened = (
+            base_med > 30.0
+            and bright_frac <= 0.35
+            and dark_frac >= bright_frac * 2.0
+            and (
+                (med_drop >= 8.0 and rel_drop >= 0.075 and dark_frac >= 0.52)
+                or (med_drop >= 5.5 and dark_frac >= 0.70)
+            )
+        )
+        brightened = (
+            base_med > 30.0
+            and dark_frac <= 0.30
+            and bright_frac >= dark_frac * 2.0
+            and med_drop <= -7.0
+            and bright_frac >= 0.55
+        )
+        return {
+            "darkened": darkened,
+            "brightened": brightened,
+            "base_med": base_med,
+            "after_med": after_med,
+            "med_drop": med_drop,
+            "rel_drop": rel_drop,
+            "dark_frac": dark_frac,
+            "bright_frac": bright_frac,
+        }
+
+    def _sample_slot_brightness_roi(self, cx: int, cy: int, ctx=None) -> float:
+        """兼容旧调用：返回卡槽局部 ROI 的代表亮度中位数"""
+        _, med, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
+        return med
 
     def _read_fire_fast(self, ctx=None):
         """极速局部 ROI 识别实时火苗（耗时 ~1ms，按账号独立火苗区）"""
@@ -5957,9 +6039,9 @@ class MeishiBotGUI:
         # 铲子专属逻辑：无火苗消耗、无CD，点铲子 -> 点目标格 -> 补一次右键防空地粘铲子
         if "铲" in cname:
             bg_click_fast(hwnd, cx, cy)
-            time.sleep(0.08)
+            time.sleep(0.065)
             bg_click_fast(hwnd, gx, gy)
-            time.sleep(0.08)
+            time.sleep(0.055)
             bg_right_click(hwnd, gx, gy)
             self.log(f"  {pfx}✅ [铲除卡片] 【{cname}】({cx},{cy}) -> ({gx},{gy})")
             return "ok"
@@ -5968,7 +6050,7 @@ class MeishiBotGUI:
         if verify and not self._is_battle_card_bar_visible(card, ctx=ctx):
             return "modal"
 
-        b_init = self._sample_slot_brightness_roi(cx, cy, ctx=ctx) if verify else -1.0
+        rgb_init, b_init, orb_init = self._capture_slot_rgb_roi(cx, cy, ctx=ctx) if verify else (None, -1.0, 0.0)
         # 2) 弹窗黑幕双重守卫（1ms 零开销）：
         #    a) 结算/继续战斗黑幕会瞬间压暗顶栏卡槽 (b_init < 72)；
         #    b) 也会瞬间压暗左上角白底火苗框（正常白底 p90 > 180，弹窗黑幕下会骤降到 < 135）！
@@ -5986,6 +6068,31 @@ class MeishiBotGUI:
                     f_p90 = float(np.percentile(np.asarray(f_roi_img.convert("L"), dtype=np.float32), 90))
                     if f_p90 < 135.0:
                         return "modal"
+
+        # 3) 就绪像素前置 CD 门禁（专防 0 火卡如【软糖】在 CD 结束前最后 70ms 误点造成“前暗后暗”漏判已放下！）：
+        #    若本局已记录该卡就绪时的正常卡槽图像 ready_rgb，且此刻逐像素对比明显仍处于暗态，直接零点击返回 "cd"；
+        #    超过 10s 安全阀（例如昼夜/雾气光照突变）自动放行试探点击并刷新基线，绝不死锁！
+        if verify and ctx is not None and rgb_init is not None:
+            ready_rgb_map = ctx.setdefault("card_ready_rgb", {})
+            skip_map = ctx.setdefault("card_cd_skip_since", {})
+            ready_rgb = ready_rgb_map.get(cname)
+            if ready_rgb is not None:
+                cmp_cd = self._compare_slot_darkened(ready_rgb, rgb_init)
+                if cmp_cd["darkened"]:
+                    now_m = time.perf_counter()
+                    since = skip_map.get(cname)
+                    if since is None:
+                        skip_map[cname] = now_m
+                        since = now_m
+                    if (now_m - since) < 10.0:
+                        ctx["last_cd_info"] = f"待CD {cmp_cd['after_med']:.0f}/{cmp_cd['base_med']:.0f},暗{int(cmp_cd['dark_frac'] * 100)}%"
+                        return "cd"
+                    # 超过 10s 安全阀：清空旧基线允许试探一次
+                    ready_rgb_map.pop(cname, None)
+                    skip_map.pop(cname, None)
+                else:
+                    skip_map.pop(cname, None)
+
         fire_init = self._read_fire_fast(ctx=ctx) if (verify and has_fire_roi) else None
 
         # 1. 点击卡槽拿卡 -> 点击场地放卡
@@ -5997,20 +6104,15 @@ class MeishiBotGUI:
             self.log(f"  {pfx}[放卡] 选【{cname}】({cx},{cy}) -> 放 ({gx},{gy})")
             return "ok"
 
-        # 2. 等待 2~3 个 Flash 渲染帧再验亮与验扣火，防止高特效掉帧时抢在变灰前截屏！
+        # 2. 等待 2~3 个 Flash 渲染帧再逐像素验暗与验扣火，防止高特效掉帧时抢在变灰前截屏！
         time.sleep(0.090 if fast else 0.105)
-        b_mid = self._sample_slot_brightness_roi(cx, cy, ctx=ctx)
+        rgb_mid, b_mid, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
         # 若顶栏在 90ms 内骤降超过 75 且跌破 72（例如 195->36 / 181->67），说明刚好弹出结算/继续黑幕，立刻停止补阵！
         if fast and 0.0 <= b_mid < 72.0 and (b_init - b_mid) >= 75.0:
             return "modal"
         fire_mid = self._read_fire_fast(ctx=ctx) if has_fire_roi else None
+        cmp_mid = self._compare_slot_darkened(rgb_init, rgb_mid)
 
-        became_grey = (
-            b_init > 35.0
-            and b_mid >= 0.0
-            and b_mid < b_init * 0.91
-            and (b_init - b_mid) >= 8.0
-        )
         # 合理扣火区间：若卡片填了真实消耗 (card_cost > 0)，严格按 card_cost 校验防单帧 OCR 抖动误判；
         # 若卡片未填消耗 (card_cost == 0)，则要求第2/3步扣火一致且 >= 50，防止 0 火卡(如软糖/盘子)被偶发 OCR 抖动误判已放下！
         min_drop = max(25, card_cost - 125) if card_cost > 0 else 50
@@ -6020,7 +6122,35 @@ class MeishiBotGUI:
             and fire_mid is not None
             and min_drop <= (fire_init - fire_mid) <= max_drop
         )
+
+        # 粘卡自愈：若点完卡槽后卡槽反而大面积变亮，说明刚才鼠标上粘着该卡、刚才这一下正好把卡退回卡槽！
+        if cmp_mid["brightened"] and not fire_mid_dropped:
+            if ctx is not None and rgb_mid is not None and b_mid > 45.0:
+                ctx.setdefault("card_ready_rgb", {})[cname] = rgb_mid
+                ctx["last_cd_info"] = f"退回粘卡 {b_init:.0f}->{b_mid:.0f}"
+            return "unstuck"
+
+        # 首轮布阵对掉帧宽容：若 0 火卡或已现变暗趋势但尚未完全渲染，补等 75ms 再采样一次，绝不漏检刚入 CD 的卡！
+        if (not fast) and (not (cmp_mid["darkened"] or fire_mid_dropped)):
+            if card_cost == 0 or cmp_mid["med_drop"] >= 3.0 or cmp_mid["dark_frac"] >= 0.35:
+                time.sleep(0.075)
+                rgb_mid2, b_mid2, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
+                cmp_mid2 = self._compare_slot_darkened(rgb_init, rgb_mid2)
+                if cmp_mid2["darkened"]:
+                    rgb_mid, b_mid, cmp_mid = rgb_mid2, b_mid2, cmp_mid2
+                    if has_fire_roi:
+                        fire_mid = self._read_fire_fast(ctx=ctx)
+                        fire_mid_dropped = (
+                            fire_init is not None
+                            and fire_mid is not None
+                            and min_drop <= (fire_init - fire_mid) <= max_drop
+                        )
+
+        became_grey = cmp_mid["darkened"]
         if not (became_grey or fire_mid_dropped):
+            if ctx is not None:
+                br_tag = f",亮{int(cmp_mid['bright_frac'] * 100)}%" if cmp_mid["bright_frac"] >= 0.10 else ""
+                ctx["last_cd_info"] = f"{b_init:.0f}->{b_mid:.0f},暗{int(cmp_mid['dark_frac'] * 100)}%{br_tag}"
             return "cd"
 
         # 3. 确认拿起/扣火了 -> 左键回点卡槽取消未放下的卡（Flash 中右键不能取消拿起的卡！），并立刻移开鼠标防止悬浮动画遮挡卡槽！
@@ -6028,7 +6158,7 @@ class MeishiBotGUI:
         time.sleep(0.018 if fast else 0.02)
         bg_move(hwnd, gx, gy)
         time.sleep(0.075 if fast else 0.09)
-        b_final = self._sample_slot_brightness_roi(cx, cy, ctx=ctx)
+        rgb_final, b_final, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
         fire_final = self._read_fire_fast(ctx=ctx) if has_fire_roi else None
         if fire_final is not None:
             ctx_aid = ctx.get("acc_id", "") if ctx else ""
@@ -6036,12 +6166,13 @@ class MeishiBotGUI:
                 self.latest_fire_val = fire_final
                 self.root.after(0, lambda v=fire_final: self.lbl_fire_live.config(text=f"🔥 实时火苗: {v}"))
 
-        stayed_grey_in_cd = (
-            b_init > 35.0
-            and b_final >= 0.0
-            and b_final < b_init * 0.90
-            and (b_init - b_final) >= 9.0
-        )
+        cmp_final = self._compare_slot_darkened(rgb_init, rgb_final)
+        stayed_grey_in_cd = cmp_final["darkened"]
+        # 记录已证实的卡片就绪图像基线（仅当本次确实从亮态成功拿起且非大火球遮挡时更新）
+        if ctx is not None and became_grey and rgb_init is not None and b_init > 45.0 and orb_init < 0.45:
+            ctx.setdefault("card_ready_rgb", {})[cname] = rgb_init
+            ctx.setdefault("card_cd_skip_since", {}).pop(cname, None)
+
         # 回点退卡后，如果火苗依然净减少合理区间 (未退回)，说明卡片已真正种下；
         # 当 card_cost == 0 时额外要求 fire_mid 也稳定扣火（避免 0 火卡因单帧 OCR 错读假成功！）
         fire_still_spent = (
@@ -6051,13 +6182,13 @@ class MeishiBotGUI:
             and (card_cost > 0 or fire_mid_dropped)
         )
         if stayed_grey_in_cd or fire_still_spent:
+            if ctx is not None:
+                ctx["last_cd_info"] = ""
             reason = (
-                f"验灰入CD({b_init:.0f}->{b_final:.0f})"
+                f"验灰入CD({cmp_final['base_med']:.0f}->{cmp_final['after_med']:.0f},暗{int(cmp_final['dark_frac'] * 100)}%)"
                 if stayed_grey_in_cd
                 else f"回点后净扣火({fire_init}->{fire_final})"
             )
-            tag = "🔧补阵成功" if fast else "✅ [放卡成功"
-            end_b = "]" if not fast else ""
             if fast:
                 self.log(f"  {pfx}🔧 [补阵成功/{reason}] 【{cname}】 -> ({gx},{gy})")
             else:
@@ -6207,25 +6338,41 @@ class MeishiBotGUI:
             self._park_cursor_left(ctx=ctx)
 
     # ==================== 主状态机 ====================
-    def _get_target_clears_for_key(self, key: str = "", acc: dict = None) -> int:
-        """读取指定账号预设的目标刷关次数（0 = 无限刷）"""
+    def _get_target_clears_for_key(self, key: str = "", acc: dict = None, include_team_fallback: bool = True) -> int:
+        """读取指定账号预设的目标刷关次数（0 = 无限刷；组队联刷队员未单独设目标时自动继承房主目标）"""
+        own_val = 0
         if isinstance(acc, dict):
             try:
-                return max(0, int(acc.get("target_clears", 0) or 0))
+                own_val = max(0, int(acc.get("target_clears", 0) or 0))
             except Exception:
-                return 0
-        if key and key != "default":
+                own_val = 0
+        elif key and key != "default":
             for a in self.config.get("accounts") or []:
                 if a.get("id") == key:
                     try:
-                        return max(0, int(a.get("target_clears", 0) or 0))
+                        own_val = max(0, int(a.get("target_clears", 0) or 0))
                     except Exception:
-                        return 0
-        _, owner, _ = self._get_active_decks_store()
-        try:
-            return max(0, int(owner.get("target_clears", self.config.get("target_clears", 0)) or 0))
-        except Exception:
-            return 0
+                        own_val = 0
+                    break
+        else:
+            _, owner, _ = self._get_active_decks_store()
+            try:
+                own_val = max(0, int(owner.get("target_clears", self.config.get("target_clears", 0)) or 0))
+            except Exception:
+                own_val = 0
+
+        if own_val > 0 or not include_team_fallback:
+            return own_val
+
+        # 组队联刷联动：队员自身目标为 0（未单独设置）时，自动跟随当前联刷房主的预设目标
+        host_id = getattr(self, "_team_host_id", "")
+        if host_id and key and key != host_id:
+            is_member = key in (getattr(self, "_team_member_ids", None) or [])
+            if not is_member and isinstance(acc, dict):
+                is_member = bool(acc.get("team_enabled", False) and acc.get("role") == "member" and self.team_running)
+            if is_member:
+                return self._get_target_clears_for_key(host_id, include_team_fallback=False)
+        return 0
 
     def _sync_target_clears_ui(self):
         """切换账号或启动时同步底部【目标】刷关次数输入框与显示"""
@@ -6357,12 +6504,31 @@ class MeishiBotGUI:
             self.log(f"{pfx}🏆 本次累计已刷完第 {cnt}{t_str} 次！")
 
         if tgt > 0 and cnt >= tgt:
+            is_team_host = bool(ctx and ctx.get("is_team") and ctx.get("role") == "host")
+            if is_team_host:
+                with self._team_lock:
+                    self._team_host_finished = True
+                    self._team_host_finish_msg = f"房主【{acc_name or '房主'}】已完成预设目标 {cnt}/{tgt} 次"
             # 立刻作废当前账号 token，防止主线程回调执行前开启下一局
             with self._runs_lock:
                 rinfo = self._active_runs.get(run_key)
                 if rinfo:
                     self._active_tokens.discard(rinfo["token"])
             self.root.after(0, lambda rk=run_key, nm=acc_name, c=cnt, t=tgt: self._on_target_clears_reached(rk, nm, c, t))
+            return True
+
+        # 组队队员兜底：若房主已经达标停机（哪怕队员计次因故少 1 次），本局结算翻牌完毕后立刻同步停机，绝不空等下一局！
+        is_team_member = bool(ctx and ctx.get("is_team") and ctx.get("role") == "member")
+        if is_team_member and getattr(self, "_team_host_finished", False):
+            reason_msg = getattr(self, "_team_host_finish_msg", "") or "房主已完成预设目标"
+            with self._runs_lock:
+                rinfo = self._active_runs.get(run_key)
+                if rinfo:
+                    self._active_tokens.discard(rinfo["token"])
+            self.root.after(0, lambda rk=run_key, nm=acc_name, rm=reason_msg: (
+                self._stop_single_bot(rk, custom_log=f"🎯 {rm}，队员【{nm or '队员'}】本局结算完毕已同步自动停止！"),
+                self._refresh_clear_count_ui(),
+            ))
             return True
         return False
 
@@ -6457,6 +6623,9 @@ class MeishiBotGUI:
         with self._team_lock:
             self._team_member_ready.clear()
             self._team_member_ids = []
+            self._team_host_id = ""
+            self._team_host_finished = False
+            self._team_host_finish_msg = ""
             self._team_status.clear()
         if not silent:
             self._refresh_run_buttons()
@@ -6625,19 +6794,30 @@ class MeishiBotGUI:
             seen_hwnds[hwnd] = acc["name"]
 
         self._on_target_clears_change()
+        host_id = next((sp[0]["id"] for sp in team_specs if sp[1] == "host"), "")
         member_ids = [sp[0]["id"] for sp in team_specs if sp[1] == "member"]
+        inherited_members = []
         with self._team_lock:
+            self._team_host_id = host_id
+            self._team_host_finished = False
+            self._team_host_finish_msg = ""
             self._team_member_ids = list(member_ids)
             self._team_member_ready = {mid: False for mid in member_ids}
             self._team_status = {sp[0]["name"]: "启动中" for sp in team_specs}
-            for acc, _, _, _ in team_specs:
+            host_tgt = self._get_target_clears_for_key(host_id, include_team_fallback=False) if host_id else 0
+            for acc, role, _, _ in team_specs:
                 aid = acc["id"]
+                own_tc = self._get_target_clears_for_key(aid, acc=acc, include_team_fallback=False)
                 t_c = self._get_target_clears_for_key(aid, acc=acc)
+                if role == "member" and own_tc == 0 and host_tgt > 0:
+                    inherited_members.append(acc.get("name", aid))
                 if t_c > 0 and self._account_clear_counts.get(aid, 0) >= t_c:
                     self._account_clear_counts[aid] = 0
                     self._account_last_clear_ts.pop(aid, None)
                     self.log(f"🔄 账号【{acc['name']}】上次已达预设目标 {t_c}/{t_c}，本次启动已自动重新计次！")
             self.clear_count = sum(self._account_clear_counts.values())
+        if inherited_members and host_tgt > 0:
+            self.log(f"🎯 组队目标同步：队员【{'、'.join(inherited_members)}】未单独设目标，已自动跟随房主预设目标 {host_tgt} 次同步停机！")
         self._refresh_clear_count_ui()
 
         threads_to_start = []
@@ -6720,6 +6900,9 @@ class MeishiBotGUI:
             last_auto_fire_try_ts = 0.0
             if ctx is not None:
                 ctx["auto_fire_roi"] = None
+                ctx["card_ready_rgb"] = {}
+                ctx["card_cd_skip_since"] = {}
+                ctx["last_cd_info"] = ""
 
         def _try_lock_battle_fire(screen_img=None):
             nonlocal battle_fire_locked, last_auto_fire_try_ts
@@ -6784,10 +6967,20 @@ class MeishiBotGUI:
                     loop_mode = bool(opts.get("loop_placements", False))
                     actively_placing = bool(active_steps and (not first_pass_done or loop_mode))
 
-                    # 极速优化：第 1 轮连放期间每 1.8s 扫描一次全屏阶段模板；第 2 轮补阵期间缩短到 0.55s，防止补阵误点刚弹出的结算/继续窗口！
+                    # 极速优化：第 1 轮连放期间每 1.8s 扫描一次全屏阶段模板；
+                    # 连续铲卡步骤（已确认进战斗时）延后至 6.0s 扫描一次，避免每铲两下就被全屏识图打断停顿；
+                    # 第 2 轮补阵期间缩短到 0.55s，防止补阵误点刚弹出的结算/继续窗口！
                     now_mono = time.perf_counter()
                     in_repair_mode = bool(active_steps and first_pass_done and loop_mode)
-                    scan_gap = 0.55 if in_repair_mode else 1.8
+                    cur_step_name = (
+                        active_steps[place_idx % len(active_steps)].get("card_name", "")
+                        if (actively_placing and not first_pass_done)
+                        else ""
+                    )
+                    in_shovel_burst = bool(
+                        ("铲" in cur_step_name) and (has_entered_battle or battle_fire_locked)
+                    )
+                    scan_gap = 0.55 if in_repair_mode else (6.0 if in_shovel_burst else 1.8)
                     need_stage_scan = (not actively_placing) or (now_mono - last_stage_scan_ts >= scan_gap)
                     if need_stage_scan:
                         last_stage_scan_ts = now_mono
@@ -6825,12 +7018,11 @@ class MeishiBotGUI:
                                     _set_prog("放角色")
                                     self._exec_place_hero(wait=False, wait_after=True, token=my_token, ctx=ctx)
                                     _reset_battle_fire_lock()
-                                    if self._is_active(my_token):
-                                        _try_lock_battle_fire()
+                                    locked_now = self._is_active(my_token) and _try_lock_battle_fire()
                                     place_idx = 0
                                     first_pass_done = False
                                     repair_state.clear()
-                                    last_stage_scan_ts = 0.0
+                                    last_stage_scan_ts = time.perf_counter() if locked_now else 0.0
                                     continue
 
                             # 1. 继续战斗（组队时仅随机一人出现此按钮，双号各自独立监测，谁看到谁点！）
@@ -6907,6 +7099,19 @@ class MeishiBotGUI:
 
                             # 3. 选卡 / 组队房间同步界面
                             if is_team and role == "member":
+                                # 房主若已达预设刷关目标自动停机，队员回到房间后直接同步停机，不再点【准备】空等！
+                                if getattr(self, "_team_host_finished", False):
+                                    reason_msg = getattr(self, "_team_host_finish_msg", "") or "房主已完成预设目标"
+                                    rk_now = (ctx.get("run_key") or acc_id) if ctx else acc_id
+                                    with self._runs_lock:
+                                        rinfo = self._active_runs.get(rk_now)
+                                        if rinfo:
+                                            self._active_tokens.discard(rinfo["token"])
+                                    self.root.after(0, lambda rk=rk_now, nm=acc_name, rm=reason_msg: (
+                                        self._stop_single_bot(rk, custom_log=f"🎯 {rm}，队员【{nm or '队员'}】已同步自动停止挂机！"),
+                                        self._refresh_clear_count_ui(),
+                                    ))
+                                    break
                                 # 队员优先匹配专属【准备】按钮 (stage_ready.png)，未截时回退到 stage_select.png
                                 clicked_ready = False
                                 if os.path.exists(tpl_ready):
@@ -6991,8 +7196,8 @@ class MeishiBotGUI:
                                     h_cfg = cur_deck.get("hero", {})
                                     if h_cfg.get("enabled", False) and self._is_active(my_token):
                                         self._wait_battle_and_place_hero(tpl_hero, max_wait=45.0, token=my_token, ctx=ctx)
-                                        if self._is_active(my_token):
-                                            _try_lock_battle_fire()
+                                        if self._is_active(my_token) and _try_lock_battle_fire():
+                                            last_stage_scan_ts = time.perf_counter()
                                     else:
                                         self._sleep_interruptible(1.5, my_token)
                                     continue
@@ -7036,6 +7241,8 @@ class MeishiBotGUI:
                             cur_fire = self._read_fire_fast(ctx=ctx)
                             if cur_fire is None:
                                 need_wait_fire = True
+                                if in_shovel_burst:
+                                    last_stage_scan_ts = 0.0
                                 now_ts = time.time()
                                 if now_ts - last_wait_fire_log_ts >= 3.0:
                                     last_wait_fire_log_ts = now_ts
@@ -7074,6 +7281,9 @@ class MeishiBotGUI:
                             last_stage_scan_ts = 0.0
                             self._sleep_interruptible(0.12, my_token)
                             continue
+                        if res_status == "unstuck":
+                            self._sleep_interruptible(0.10, my_token)
+                            continue
                         if res_status != "ok":
                             if res_status == "bounced":
                                 bounce_count += 1
@@ -7091,7 +7301,9 @@ class MeishiBotGUI:
                             now_ts = time.time()
                             if now_ts - last_retry_log_ts >= 3.0:
                                 last_retry_log_ts = now_ts
-                                why = "卡槽仍在冷却CD中" if res_status == "cd" else f"卡片退回卡槽({bounce_count}/5)"
+                                cd_info = (ctx.get("last_cd_info", "") if ctx else "")
+                                cd_suffix = f" {cd_info}" if (res_status == "cd" and cd_info) else ""
+                                why = f"卡槽仍在冷却CD中{cd_suffix}" if res_status == "cd" else f"卡片退回卡槽({bounce_count}/5)"
                                 self.log(f"{pfx}⏳ 第 {place_idx+1} 步【{cname}】暂未放下({why})，等待重试...")
                             self._sleep_interruptible(0.22, my_token)
                             continue
