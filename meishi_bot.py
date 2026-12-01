@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 import tkinter as tk
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "3.0.0"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -176,6 +176,7 @@ _auto_migrate_local_data_to_appdata()
 CONFIG_FILE = os.path.join(DATA_DIR, "meishi_config.json")
 TEMPLATE_DIR = os.path.join(DATA_DIR, "meishi_templates")
 PROFILE_TPL_ROOT = os.path.join(TEMPLATE_DIR, "profiles")
+NAV_TEMPLATE_DIR = os.path.join(TEMPLATE_DIR, "nav")
 CARD_ICON_DIR = os.path.join(DATA_DIR, "card_icons")
 FIRE_DIGIT_DIR = os.path.join(DATA_DIR, "fire_digits")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
@@ -184,6 +185,7 @@ LOG_FILE = os.path.join(DATA_DIR, "bot_debug.log")
 DEFAULT_LOGIN_URL = "https://news.7k7k.com/msdzls/?lt"
 os.makedirs(TEMPLATE_DIR, exist_ok=True)
 os.makedirs(PROFILE_TPL_ROOT, exist_ok=True)
+os.makedirs(NAV_TEMPLATE_DIR, exist_ok=True)
 os.makedirs(CARD_ICON_DIR, exist_ok=True)
 os.makedirs(FIRE_DIGIT_DIR, exist_ok=True)
 os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -1717,14 +1719,372 @@ def _make_blank_deck() -> dict:
         },
         "cards": [],
         "placements": [],
+        "moving_anchors": [],
         "options": {
             "auto_collect_fire": False,
             "wait_for_fire": True,
             "verify_placed": True,
             "loop_placements": False,
             "continue_resets_battle": False,
+            "moving_tiles_mode": False,
         },
     }
+
+
+def _make_preset_stage(sid: str, cat: str, name: str, sx: int, sy: int, default_deck: str = "", pre_clicks=None) -> dict:
+    """构造带实测坐标（2560x1366）的单刷/房主建房与组队队员入房路线的内置关卡条目"""
+    prefix = list(pre_clicks or [])
+    stage_click = {"type": "click", "name": f"打开关卡【{name}】", "x": sx, "y": sy, "delay": 1.6}
+    return {
+        "id": sid,
+        "category": cat,
+        "name": name,
+        "default_deck": default_deck,
+        "ocr_keyword": name,
+        "enter_steps": prefix + [
+            stage_click,
+            {"type": "click", "name": "创建房间", "x": 1500, "y": 992, "delay": 2.2},
+        ],
+        "team_host_steps": prefix + [
+            stage_click,
+            {"type": "click", "name": "房主创建房间", "x": 1500, "y": 992, "delay": 2.2},
+        ],
+        "team_member_steps": prefix + [
+            stage_click,
+            {"type": "team_join_room", "name": "精准进房号/快速加入", "x": 1500, "y": 745, "delay": 2.2},
+        ],
+        "exit_steps": [],
+    }
+
+
+def _default_stage_catalog() -> dict:
+    """内置按岛屿/副本名称分类的完整实测关卡库（2560x1366 实机截图校验，含单刷/房主建房与组队队员入房路线）"""
+    categories = {
+        "美味岛": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入美味岛", "x": 860, "y": 505, "delay": 2.2},
+            ],
+        },
+        "火山岛": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入火山岛", "x": 1600, "y": 910, "delay": 2.2},
+            ],
+        },
+        "火山遗迹": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入火山遗迹", "x": 1825, "y": 860, "delay": 2.2},
+            ],
+        },
+        "海底漩涡": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入海底漩涡", "x": 1735, "y": 515, "delay": 2.2},
+            ],
+        },
+        "星际穿越": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入星际穿越", "x": 1860, "y": 275, "delay": 2.2},
+            ],
+        },
+        "探险营地": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入探险营地", "x": 1470, "y": 625, "delay": 2.2},
+            ],
+        },
+        "雷城雪山": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "进入探险营地", "x": 1470, "y": 625, "delay": 2.0},
+                {"type": "click", "name": "进入探险港口", "x": 1565, "y": 765, "delay": 1.8},
+                {"type": "click", "name": "前往雷城探险", "x": 1540, "y": 605, "delay": 2.2},
+            ],
+        },
+        "龙渊秘境": {
+            "enter_steps": [
+                {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
+                {"type": "click", "name": "返回美味镇", "x": 1325, "y": 430, "delay": 2.0},
+                {"type": "click", "name": "点击出海探险", "x": 1750, "y": 900, "delay": 2.2},
+            ],
+        },
+        "活动副本": {
+            "enter_steps": [],
+        },
+    }
+
+    raw_stages = [
+        # --- 美味岛 (16 关) ---
+        ("mw_quqi", "美味岛", "曲奇岛", 1665, 340, ""),
+        ("mw_selalu", "美味岛", "色拉岛(陆)", 1742, 535, ""),
+        ("mw_selashui", "美味岛", "色拉岛(水)", 1775, 705, ""),
+        ("mw_musi", "美味岛", "慕斯岛", 1670, 815, ""),
+        ("mw_xiangbinlu", "美味岛", "香槟岛(陆)", 1400, 930, ""),
+        ("mw_xiangbinshui", "美味岛", "香槟岛(水)", 1190, 860, ""),
+        ("mw_buding_d", "美味岛", "布丁岛(日)", 650, 805, ""),
+        ("mw_buding_n", "美味岛", "布丁岛(夜)", 515, 650, ""),
+        ("mw_keke_d", "美味岛", "可可岛(日)", 585, 535, ""),
+        ("mw_keke_n", "美味岛", "可可岛(夜)", 635, 405, ""),
+        ("mw_gali_d", "美味岛", "咖喱岛(日)", 715, 290, ""),
+        ("mw_gali_n", "美味岛", "咖喱岛(夜)", 855, 250, ""),
+        ("mw_shendian", "美味岛", "神殿", 915, 810, "神殿"),
+        ("mw_shenyuan", "美味岛", "深渊岛", 1048, 210, "深渊"),
+        ("mw_tianmi", "美味岛", "甜蜜岛", 555, 295, ""),
+        ("mw_jiuba", "美味岛", "酒吧秘境", 405, 430, ""),
+        # --- 火山岛 (12 关) ---
+        ("hs_jiemo_d", "火山岛", "芥末小屋(日)", 1785, 515, ""),
+        ("hs_jiemo_n", "火山岛", "芥末小屋(夜)", 1635, 600, ""),
+        ("hs_bohe_d", "火山岛", "薄荷海滩(日)", 1750, 725, ""),
+        ("hs_bohe_n", "火山岛", "薄荷海滩(夜)", 1615, 815, ""),
+        ("hs_zhishi_n", "火山岛", "芝士城堡(夜)", 1410, 845, ""),
+        ("hs_tanshao_d", "火山岛", "炭烧雨林(日)", 1060, 810, ""),
+        ("hs_tanshao_n", "火山岛", "炭烧雨林(夜)", 915, 755, ""),
+        ("hs_mocha_d", "火山岛", "抹茶庄园(日)", 790, 530, ""),
+        ("hs_mocha_n", "火山岛", "抹茶庄园(夜)", 920, 480, ""),
+        ("hs_guojiang_d", "火山岛", "果酱部落(日)", 765, 270, ""),
+        ("hs_mianhua_d", "火山岛", "棉花糖天空(日)", 1095, 315, ""),
+        ("hs_mianhua_n", "火山岛", "棉花糖天空(夜)", 945, 315, ""),
+        # --- 火山遗迹 (6 关) ---
+        ("yj_guoren_d", "火山遗迹", "果仁瀑布(日)", 1640, 710, ""),
+        ("yj_zhenzi_d", "火山遗迹", "榛子瀑布(日)", 1465, 755, ""),
+        ("yj_heiti_d", "火山遗迹", "黑提丛林(日)", 950, 745, ""),
+        ("yj_lanmei_d", "火山遗迹", "蓝莓丛林(日)", 805, 735, ""),
+        ("yj_naixi_n", "火山遗迹", "奶昔基地(夜)", 1025, 250, ""),
+        ("yj_shengdai_n", "火山遗迹", "圣代基地(夜)", 1210, 220, ""),
+        # --- 海底漩涡 (7 关) ---
+        ("hd_jinqiangyu", "海底漩涡", "金枪鱼洋流", 660, 315, ""),
+        ("hd_shanhu_d", "海底漩涡", "珊瑚洋流(日)", 540, 610, ""),
+        ("hd_shanhu_n", "海底漩涡", "珊瑚洋流(夜)", 815, 570, ""),
+        ("hd_beijibei", "海底漩涡", "北极贝湍流", 1135, 755, ""),
+        ("hd_haikui_d", "海底漩涡", "海葵洋流(日)", 1405, 705, ""),
+        ("hd_haikui_n", "海底漩涡", "海葵洋流(夜)", 1535, 915, ""),
+        ("hd_tianfuluo", "海底漩涡", "天妇罗漩涡", 1850, 540, ""),
+        # --- 星际穿越 (10 关) ---
+        ("xj_tangqiu_d", "星际穿越", "糖球空间站(日)", 1025, 275, ""),
+        ("xj_tangqiu_n", "星际穿越", "糖球空间站(夜)", 1265, 325, ""),
+        ("xj_duonazi_n", "星际穿越", "多拿滋星云(夜)", 725, 390, ""),
+        ("xj_suda_d", "星际穿越", "苏打水星(日)", 810, 635, ""),
+        ("xj_suda_n", "星际穿越", "苏打水星(夜)", 1015, 725, ""),
+        ("xj_hanbao_n", "星际穿越", "汉堡王星(夜)", 1345, 720, ""),
+        ("xj_lengcui_d", "星际穿越", "冷萃星环(日)", 1625, 355, ""),
+        ("xj_lengcui_n", "星际穿越", "冷萃星环(夜)", 1445, 285, ""),
+        ("xj_badanmu_d", "星际穿越", "巴旦木星(日)", 1660, 595, ""),
+        ("xj_badanmu_n", "星际穿越", "巴旦木星(夜)", 1815, 475, ""),
+        # --- 探险营地 (6 关) ---
+        ("tx_weifeng_d", "探险营地", "威风营地(日)", 905, 650, ""),
+        ("tx_weifeng_n", "探险营地", "威风营地(夜)", 815, 395, ""),
+        ("tx_bingpi_d", "探险营地", "冰啤酒吧(日)", 1025, 285, ""),
+        ("tx_bingpi_n", "探险营地", "冰啤酒吧(夜)", 1325, 265, ""),
+        ("tx_jianguo_d", "探险营地", "坚果高台(日)", 1545, 245, ""),
+        ("tx_jianguo_n", "探险营地", "坚果高台(夜)", 1710, 275, ""),
+        # --- 雷城雪山 (11 关) ---
+        ("lc_donggan_d", "雷城雪山", "动感街区(日)", 885, 745, ""),
+        ("lc_donggan_n", "雷城雪山", "动感街区(夜)", 980, 635, ""),
+        ("lc_dangao_d", "雷城雪山", "蛋糕钟楼(日)", 775, 515, ""),
+        ("lc_dangao_n", "雷城雪山", "蛋糕钟楼(夜)", 735, 360, ""),
+        ("lc_meimei_d", "雷城雪山", "莓莓音乐节(日)", 925, 360, ""),
+        ("lc_meimei_n", "雷城雪山", "莓莓音乐节(夜)", 1105, 425, ""),
+        ("lc_xuebao_d", "雷城雪山", "雪宝棒棒冰(日)", 1255, 260, ""),
+        ("lc_xuebao_n", "雷城雪山", "雪宝棒棒冰(夜)", 1415, 285, ""),
+        ("lc_bingjuren_d", "雷城雪山", "冰巨人雪芭(日)", 1630, 315, ""),
+        ("lc_bingjuren_n", "雷城雪山", "冰巨人雪芭(夜)", 1725, 505, ""),
+        ("lc_aisha_n", "雷城雪山", "爱莎星冰乐(夜)", 1565, 655, ""),
+        # --- 龙渊秘境 (11 关) ---
+        ("ly_chixia_d", "龙渊秘境", "赤霞渡(日)", 650, 655, ""),
+        ("ly_chixia_n", "龙渊秘境", "赤霞渡(夜)", 805, 745, ""),
+        ("ly_naigai_n", "龙渊秘境", "奶盖桥(夜)", 920, 640, ""),
+        ("ly_baiwei_n", "龙渊秘境", "百味关(夜)", 765, 455, ""),
+        ("ly_songlu_d", "龙渊秘境", "松露大厅(日)", 1045, 255, ""),
+        ("ly_songlu_n", "龙渊秘境", "松露大厅(夜)", 1030, 395, ""),
+        ("ly_chungui_d", "龙渊秘境", "春归谷仓(日)", 1145, 725, ""),
+        ("ly_chungui_n", "龙渊秘境", "春归谷仓(夜)", 1240, 580, ""),
+        ("ly_zhenglong_d", "龙渊秘境", "蒸笼塔(日)", 1390, 465, ""),
+        ("ly_zhenglong_n", "龙渊秘境", "蒸笼塔(夜)", 1535, 550, ""),
+        ("ly_suzhai_n", "龙渊秘境", "素斋宫(夜)", 1750, 425, ""),
+    ]
+
+    stages = [_make_preset_stage(*row) for row in raw_stages]
+    return {
+        "exit_room_steps": [
+            {"type": "click", "name": "退出房间(后退)", "x": 2164, "y": 1135, "delay": 2.0},
+        ],
+        "team_join_steps": [],
+        "categories": categories,
+        "stages": stages,
+    }
+
+
+DISCONNECT_KEYWORDS = (
+    "其他地点登录",
+    "其他地方登录",
+    "异地登录",
+    "在别处登录",
+    "已被迫下线",
+    "被迫下线",
+    "强制下线",
+    "挤下线",
+    "与服务器断开",
+    "服务器断开",
+    "断开连接",
+    "连接断开",
+    "连接已断开",
+    "网络断开",
+    "网络异常",
+    "连接超时",
+    "登录超时",
+    "掉线",
+    "请重新登录",
+    "重新登陆",
+    "数据异常",
+    "通信异常",
+    "加载失败",
+    "页面崩溃",
+)
+
+
+def ocr_read_text_winrt(pil_img: Image.Image, timeout: float = 5.0) -> str:
+    """调用 Windows 10/11 原生离线 OCR 提取图片全部文本（供掉线弹窗检测、房号识别等使用）"""
+    if pil_img is None:
+        return ""
+    tmp_path = os.path.join(DATA_DIR, f"_tmp_ocrt_{os.getpid()}_{int(time.time()*1000)%100000}.png")
+    try:
+        pil_img.convert("RGB").save(tmp_path)
+        ps = (
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+            "$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0];"
+            "Function Await($t,$r){$m=$asTaskGeneric.MakeGenericMethod($r);$n=$m.Invoke($null,@($t));$n.Wait(-1)|Out-Null;$n.Result};"
+            "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null;"
+            f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{tmp_path.replace(chr(39), chr(39)*2)}')) ([Windows.Storage.StorageFile]);"
+            "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+            "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+            "$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+            "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
+            "$r=Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]);"
+            "$r.Text"
+        )
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            capture_output=True, text=True, encoding="utf-8", errors="ignore",
+            timeout=timeout, startupinfo=si, creationflags=0x08000000,
+        )
+        return (proc.stdout or "").strip()
+    except Exception:
+        return ""
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def ocr_find_text_winrt(pil_img: Image.Image, keyword: str, lang: str = "zh-Hans-CN", timeout: float = 6.0):
+    """调用 Windows 10/11 原生离线 OCR 在截图中查找中文/英文关卡名或按钮文字，返回 (found, cx, cy, matched_text)"""
+    kw = re.sub(r"\s+", "", (keyword or "").strip()).lower()
+    if pil_img is None or not kw:
+        return False, 0, 0, ""
+    tmp_path = os.path.join(DATA_DIR, f"_tmp_ocr_{os.getpid()}_{int(time.time()*1000)%100000}.png")
+    try:
+        pil_img.convert("RGB").save(tmp_path)
+        ps_script = (
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+            "$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0];"
+            "Function Await($WinRtTask,$ResultType){$asTask=$asTaskGeneric.MakeGenericMethod($ResultType);$netTask=$asTask.Invoke($null,@($WinRtTask));$netTask.Wait(-1)|Out-Null;$netTask.Result};"
+            "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null;"
+            f"$file=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{tmp_path.replace(chr(39), chr(39)*2)}')) ([Windows.Storage.StorageFile]);"
+            "$stream=Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+            "$dec=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+            "$bmp=Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+            "$eng=$null;try{$langObj=[Windows.Globalization.Language]::new('" + lang + "');$eng=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)}catch{};"
+            "if(-not $eng){$eng=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();}"
+            "$res=Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]);"
+            "$out=@();"
+            "foreach($ln in $res.Lines){"
+            "$ws=@();"
+            "foreach($w in $ln.Words){$r=$w.BoundingRect;$ws+=@{t=$w.Text;x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height}};"
+            "$out+=@{text=$ln.Text;words=$ws}"
+            "};"
+            "$out|ConvertTo-Json -Depth 4 -Compress"
+        )
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=timeout,
+            startupinfo=si,
+            creationflags=0x08000000,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return False, 0, 0, ""
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data = [data]
+        if not isinstance(data, list):
+            return False, 0, 0, ""
+        best = None
+        for ln in data:
+            if not isinstance(ln, dict):
+                continue
+            words = ln.get("words") or []
+            if not isinstance(words, list) or not words:
+                continue
+            clean_words = []
+            for w in words:
+                wt = re.sub(r"\s+", "", str(w.get("t", ""))).lower()
+                if wt:
+                    clean_words.append((wt, int(w.get("x", 0)), int(w.get("y", 0)), int(w.get("w", 0)), int(w.get("h", 0))))
+            if not clean_words:
+                continue
+            joined = "".join(cw[0] for cw in clean_words)
+            pos = joined.find(kw)
+            if pos >= 0:
+                end_pos = pos + len(kw)
+                cur = 0
+                xs0, ys0, xs1, ys1 = [], [], [], []
+                for wt, wx, wy, ww, wh in clean_words:
+                    nxt = cur + len(wt)
+                    if nxt > pos and cur < end_pos:
+                        xs0.append(wx)
+                        ys0.append(wy)
+                        xs1.append(wx + max(1, ww))
+                        ys1.append(wy + max(1, wh))
+                    cur = nxt
+                if xs0:
+                    cx = (min(xs0) + max(xs1)) // 2
+                    cy = (min(ys0) + max(ys1)) // 2
+                    exact_bonus = 1 if joined == kw else 0
+                    cand = (exact_bonus, -abs(len(joined) - len(kw)), cx, cy, str(ln.get("text", "")).strip())
+                    if best is None or cand[:2] > best[:2]:
+                        best = cand
+        if best is not None:
+            return True, best[2], best[3], best[4]
+        return False, 0, 0, ""
+    except Exception:
+        return False, 0, 0, ""
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 # ==================== 4. 默认配置（已按 2560x1342 画面预填 6 套预设卡组与开始按钮） ====================
@@ -1782,12 +2142,117 @@ def build_default_config():
             "after_clicks": [],
         },
         "auto_login_on_bot": False,
+        "auto_reopen_on_disconnect": True,
         "finish_extra_clicks": [
             {"name": "翻牌位置1", "x": 960, "y": 650, "delay": 0.8},
             {"name": "翻牌位置2", "x": 1280, "y": 650, "delay": 0.8},
             {"name": "结算确定/离开", "x": 1280, "y": 1020, "delay": 1.2},
         ],
+        "stage_catalog": _default_stage_catalog(),
+        "stage_plan": [],
+        "stage_plan_enabled": False,
+        "selected_stage_id": "",
+        "team_follow_host_plan": True,
     }
+
+
+class CollapsibleSection(ttk.Frame):
+    """可折叠展开的分类功能框（自动同步主题配色，折叠时右侧显示关键状态摘要）"""
+
+    def __init__(
+        self,
+        parent,
+        title: str,
+        expanded: bool = True,
+        summary: str = "",
+        expand_when_open: bool = False,
+        on_toggle=None,
+    ):
+        super().__init__(parent)
+        self._title = title
+        self._summary = summary
+        self._expanded = bool(expanded)
+        self._expand_when_open = bool(expand_when_open)
+        self._on_toggle = on_toggle
+
+        self.header = tk.Frame(self, cursor="hand2", bd=0, highlightthickness=1)
+        self.header.pack(fill="x", pady=(1, 0))
+
+        self.lbl_arrow = tk.Label(
+            self.header,
+            text="▾" if self._expanded else "▸",
+            font=("Microsoft YaHei", 9, "bold"),
+            cursor="hand2",
+        )
+        self.lbl_arrow.pack(side="left", padx=(6, 2), pady=3)
+
+        self.lbl_title = tk.Label(
+            self.header,
+            text=title,
+            font=("Microsoft YaHei", 9, "bold"),
+            cursor="hand2",
+        )
+        self.lbl_title.pack(side="left", padx=2, pady=3)
+
+        self.lbl_summary = tk.Label(
+            self.header,
+            text=summary,
+            font=("Microsoft YaHei", 8),
+            cursor="hand2",
+        )
+        self.lbl_summary.pack(side="right", padx=(4, 8), pady=3)
+
+        self.body = ttk.Frame(self, padding=(5, 4, 5, 4))
+        if self._expanded:
+            self.body.pack(fill="both" if self._expand_when_open else "x", expand=self._expand_when_open)
+
+        for w in (self.header, self.lbl_arrow, self.lbl_title, self.lbl_summary):
+            w.bind("<Button-1>", lambda _e: self.toggle())
+
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool):
+        expanded = bool(expanded)
+        if self._expanded == expanded:
+            return
+        self._expanded = expanded
+        self.lbl_arrow.configure(text="▾" if self._expanded else "▸")
+        if self._expanded:
+            self.body.pack(fill="both" if self._expand_when_open else "x", expand=self._expand_when_open)
+        else:
+            self.body.pack_forget()
+        if self._expand_when_open:
+            try:
+                self.pack_configure(fill="both" if self._expanded else "x", expand=self._expanded)
+            except Exception:
+                pass
+        if callable(self._on_toggle):
+            try:
+                self._on_toggle(self._expanded)
+            except Exception:
+                pass
+
+    def toggle(self):
+        self.set_expanded(not self._expanded)
+
+    def set_summary(self, text: str):
+        self._summary = text or ""
+        try:
+            self.lbl_summary.configure(text=self._summary)
+        except Exception:
+            pass
+
+    def apply_theme(self, theme: dict):
+        bg = theme.get("th_bg", "#243046")
+        fg = theme.get("fg", "#e2e8f0")
+        muted = theme.get("muted", "#94a3b8")
+        accent = theme.get("accent", "#3b82f6")
+        border = theme.get("border", "#2e3b52")
+        self.header.configure(bg=bg, highlightbackground=border, highlightcolor=accent)
+        self.lbl_arrow.configure(bg=bg, fg=accent)
+        self.lbl_title.configure(bg=bg, fg=fg)
+        self.lbl_summary.configure(bg=bg, fg=muted)
 
 
 # ==================== 5. 主界面类 ====================
@@ -1819,6 +2284,14 @@ class MeishiBotGUI:
         self._team_host_finished = False
         self._team_host_finish_msg = ""
         self._team_status = {}
+        # 组队自动换关同步状态（房主换关建房 -> 队员退房跟随入房 -> 准备开战）
+        self._team_stage_seq = 0
+        self._team_stage_target = None
+        self._team_stage_plan_item = None
+        self._team_room_number = ""
+        self._team_host_room_ready = False
+        self._team_members_exited = set()
+        self._collapsible_sections = []
         self.clear_count = 0
         self._last_clear_ts = 0.0
         self._account_clear_counts = {}
@@ -1855,6 +2328,7 @@ class MeishiBotGUI:
         self._last_wait_fire_log_ts = 0.0
         self._last_autobind_ts = 0.0
         self._logging_in_accounts = set()
+        self._account_last_reopen_ts = {}
 
         # 交互模式与选中卡片
         self.click_pick_mode = tk.StringVar(value="test_click")
@@ -1864,6 +2338,16 @@ class MeishiBotGUI:
         self.var_active_account = tk.StringVar(value="默认")
         self.var_active_deck = tk.StringVar(value=self.config.get("active_deck", "三岛"))
         self.var_selected_card = tk.StringVar(value="")
+        self.var_quick_stage = tk.StringVar(value="(当前房·不换关)")
+        self.var_stage_plan_enabled = tk.BooleanVar(value=False)
+        self.var_active_plan_name = tk.StringVar(value="默认计划")
+        self.var_team_follow_plan = tk.BooleanVar(value=bool(self.config.get("team_follow_host_plan", True)))
+        self.var_stage_cat_filter = tk.StringVar(value="全部分类")
+        self.var_nav_route_scope = tk.StringVar(value="stage_enter")
+        self.var_login_url = tk.StringVar(value=self.config.get("login_url") or DEFAULT_LOGIN_URL)
+        self.var_pick_mode_disp = tk.StringVar(value="当前模式：🖱测试点击")
+        self._settings_win = None
+        self._update_badge_ver = ""
         self._switching_account = False
         self._icon_refs = {}  # 防止 PhotoImage 被垃圾回收
         self._card_icon_vec_cache = {}  # 缓存 32x32 卡牌图标归一化向量（0.4ms 判定是否在真实战斗画面）
@@ -1879,11 +2363,34 @@ class MeishiBotGUI:
         self._refresh_window_list()
         self._refresh_deck_ui()
         self._sync_target_clears_ui()
+        self._refresh_stage_catalog_ui()
+        self._refresh_stage_plan_ui()
         self._start_hotkey_listener()
         self._start_live_preview_loop()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         # 启动 2.8 秒后在后台静默检查一次是否有新版本（断网无弹窗打扰）
         self.root.after(2800, lambda: self.check_for_updates(manual=False))
+
+    @staticmethod
+    def _widget_alive(w) -> bool:
+        try:
+            return w is not None and bool(w.winfo_exists())
+        except Exception:
+            return False
+
+    def _refresh_settings_badge(self):
+        if not self._widget_alive(getattr(self, "btn_settings", None)):
+            return
+        th = self._cur_theme()
+        tags = []
+        if self._stealth_active:
+            tags.append("隐身中")
+        if self._update_badge_ver:
+            tags.append(f"🆕v{self._update_badge_ver}")
+        txt = f"⚙ 系统设置 ({'·'.join(tags)})" if tags else "⚙ 系统设置"
+        bg = th["stealth_on_bg"] if self._stealth_active else th["btn_bg"]
+        fg = "#ffffff" if self._stealth_active else th["fg"]
+        self.btn_settings.configure(text=txt, bg=bg, fg=fg, activebackground=th["btn_hover"], activeforeground=fg)
 
     def _cur_theme(self) -> dict:
         return UI_THEMES.get(self.ui_theme_key, UI_THEMES["dark"])
@@ -2158,13 +2665,17 @@ class MeishiBotGUI:
 
         if hasattr(self, "btn_start") or hasattr(self, "btn_team_start"):
             self._refresh_run_buttons(refresh_tree=False)
-        if hasattr(self, "btn_stealth"):
+        if self._widget_alive(getattr(self, "btn_stealth", None)):
             bg_st = t["stealth_on_bg"] if self._stealth_active else t["stealth_bg"]
             self.btn_stealth.configure(bg=bg_st, fg="#ffffff", activebackground=bg_st, activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2")
-        if hasattr(self, "btn_theme"):
+        if self._widget_alive(getattr(self, "btn_theme", None)):
             self.btn_theme.configure(text=f"🎨{t['label']}")
-        if hasattr(self, "btn_crop_view"):
+        if self._widget_alive(getattr(self, "btn_crop_view", None)):
             self._update_crop_btn_label()
+        self._refresh_settings_badge()
+        if self._widget_alive(getattr(self, "_settings_win", None)):
+            self._settings_win.configure(bg=t["card"])
+            apply_win11_titlebar(self._settings_win, t)
         if hasattr(self, "lbl_fps"):
             self.lbl_fps.configure(foreground=t["fps_fg"])
         if hasattr(self, "lbl_hwnd"):
@@ -2190,11 +2701,20 @@ class MeishiBotGUI:
                 bg=t["card"], fg=t["fg"], activebackground=t["accent"], activeforeground=t["accent_fg"]
             )
 
-        for tv_name in ("tree_cards", "tree_place", "tree_enter", "tree_finish", "tree_accounts"):
+        for tv_name in (
+            "tree_cards", "tree_place", "tree_enter", "tree_finish", "tree_accounts",
+            "tree_stage_plan", "tree_stages", "tree_nav_steps",
+        ):
             tv = getattr(self, tv_name, None)
             if tv is not None:
                 tv.tag_configure("odd", background=t["row_odd"], foreground=t["fg"])
                 tv.tag_configure("even", background=t["row_even"], foreground=t["fg"])
+
+        for sec in getattr(self, "_collapsible_sections", []):
+            try:
+                sec.apply_theme(t)
+            except Exception:
+                pass
 
         if hasattr(self, "quick_cards_box"):
             self._reload_quick_card_buttons()
@@ -2372,326 +2892,255 @@ class MeishiBotGUI:
                 return c
         return None
 
-    # ==================== UI 构建 ====================
-    def _build_ui(self):
-        # 1. 顶部：窗口绑定与卡组切换栏
-        top_frame = ttk.LabelFrame(self.root, text="第一步：绑定 FCBrowser 窗口 & 选择当前卡组方案", padding=6)
-        top_frame.pack(fill="x", padx=8, pady=4)
+    def _make_section(
+        self,
+        parent,
+        title: str,
+        expanded: bool = True,
+        summary: str = "",
+        expand_when_open: bool = False,
+        pack_side: str = "top",
+        pady=(2, 2),
+    ) -> CollapsibleSection:
+        sec = CollapsibleSection(
+            parent,
+            title=title,
+            expanded=expanded,
+            summary=summary,
+            expand_when_open=expand_when_open,
+        )
+        sec.pack(
+            side=pack_side,
+            fill="both" if (expand_when_open and expanded) else "x",
+            expand=bool(expand_when_open and expanded),
+            pady=pady,
+        )
+        self._collapsible_sections.append(sec)
+        return sec
 
-        row1 = ttk.Frame(top_frame)
-        row1.pack(fill="x", pady=2)
-        self.win_combo = ttk.Combobox(row1, width=20, state="readonly")
+    # ==================== UI 构建（六大功能区：左侧游戏预览 | 右侧1/2/3三页签共享工作区 | 右上角独立设置区 | 底部固定日志区） ====================
+    def _build_ui(self):
+        # 顶部极简核心栏：窗口绑定 + 当前账号/方案 + 实时火苗 + [Zone 4 独立设置小区域]
+        top_frame = ttk.Frame(self.root)
+        top_frame.pack(fill="x", padx=8, pady=(5, 3))
+
+        left_top = ttk.Frame(top_frame)
+        left_top.pack(side="left", fill="x", expand=True)
+
+        self.win_combo = ttk.Combobox(left_top, width=20, state="readonly")
         self.win_combo.pack(side="left", padx=2)
         self.win_combo.bind("<<ComboboxSelected>>", self._on_combo_select)
+        ttk.Button(left_top, text="刷新", width=5, command=self._refresh_window_list).pack(side="left", padx=2)
 
-        ttk.Button(row1, text="刷新", width=5, command=self._refresh_window_list).pack(side="left", padx=2)
-        ttk.Checkbutton(row1, text="实时", variable=self.var_live_preview).pack(side="left", padx=2)
-        self.fps_combo = ttk.Combobox(
-            row1, textvariable=self.var_target_fps, values=["15 FPS", "30 FPS", "60 FPS"], width=7, state="readonly"
-        )
-        self.fps_combo.pack(side="left", padx=2)
-        self.lbl_fps = ttk.Label(row1, text="[0 FPS]", foreground="#2e7d32", width=8)
-        self.lbl_fps.pack(side="left", padx=2)
-        ttk.Checkbutton(
-            row1, text="标记", variable=self.var_show_markers, command=self._redraw_canvas_overlays
-        ).pack(side="left", padx=2)
-        self.btn_crop_view = ttk.Button(row1, text="✂去白边", width=7, command=self._toggle_preview_crop)
-        self.btn_crop_view.pack(side="left", padx=2)
-        ttk.Button(row1, text="截图", width=5, command=self.save_snapshot_for_ai).pack(side="left", padx=2)
-        self.btn_stealth = tk.Button(
-            row1,
-            text="👻隐身穿透(F10)",
-            bg="#4f46e5",
-            fg="white",
-            font=("Microsoft YaHei", 9, "bold"),
-            relief="flat",
-            bd=0,
-            padx=7,
-            pady=2,
-            cursor="hand2",
-            command=self.toggle_stealth,
-        )
-        self.btn_stealth.pack(side="left", padx=3)
-        self.btn_theme = ttk.Button(row1, text="🎨深蓝暗夜", width=9, command=self._cycle_ui_theme)
-        self.btn_theme.pack(side="left", padx=2)
-        self.btn_update = ttk.Button(row1, text="🔄更新", width=6, command=lambda: self.check_for_updates(manual=True))
-        self.btn_update.pack(side="left", padx=2)
-
-        self.lbl_hwnd = ttk.Label(row1, text="未绑定(按F8锁定)", foreground="blue")
-        self.lbl_hwnd.pack(side="left", padx=4)
-
-        # 账号 & 独立关卡方案栏
-        row2 = ttk.Frame(top_frame)
-        row2.pack(fill="x", pady=2)
-        ttk.Label(row2, text="👤:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(2, 0))
-        self.account_combo = ttk.Combobox(row2, textvariable=self.var_active_account, width=9, state="readonly")
+        ttk.Label(left_top, text="👤:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(6, 0))
+        self.account_combo = ttk.Combobox(left_top, textvariable=self.var_active_account, width=9, state="readonly")
         self.account_combo.pack(side="left", padx=2)
         self.account_combo.bind("<<ComboboxSelected>>", self._on_account_combo_select)
 
-        ttk.Label(row2, text="方案:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(4, 1))
-        self.deck_combo = ttk.Combobox(row2, textvariable=self.var_active_deck, width=9, state="readonly")
+        ttk.Label(left_top, text="方案:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(4, 1))
+        self.deck_combo = ttk.Combobox(left_top, textvariable=self.var_active_deck, width=11, state="readonly")
         self.deck_combo.pack(side="left", padx=2)
         self.deck_combo.bind("<<ComboboxSelected>>", lambda _: self._refresh_deck_ui())
 
-        ttk.Button(row2, text="➕新建", width=6, command=self._create_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="📑复制", width=6, command=self._clone_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="✏改名", width=6, command=self._rename_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="🗑删", width=4, command=self._delete_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="💾导出", width=6, command=self._export_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="📂导入", width=6, command=self._import_deck).pack(side="left", padx=1)
-        ttk.Button(row2, text="🚀测开战", width=7, command=self._test_run_enter).pack(side="left", padx=3)
         self.lbl_fire_live = ttk.Label(
-            row2, text="🔥火苗:进战自动锁", foreground="#e65100", font=("Microsoft YaHei", 9, "bold")
+            left_top, text="🔥火苗:进战自动锁", foreground="#e65100", font=("Microsoft YaHei", 9, "bold")
         )
-        self.lbl_fire_live.pack(side="left", padx=4)
-        ttk.Button(row2, text="🔍寻火", width=6, command=self._manual_auto_locate_fire_roi).pack(side="left", padx=1)
-        ttk.Button(row2, text="🎯校准", width=6, command=self._open_fire_calibrate_dialog).pack(side="left", padx=1)
+        self.lbl_fire_live.pack(side="left", padx=6)
 
-        # 2. 优先固定底部控制与日志区（防止高分屏窗口缩放时启动按钮被挤出屏幕底部）
-        bot_frame = ttk.LabelFrame(
-            self.root,
-            text="控制与运行日志 (全局快捷键：F8 = 锁定窗口 | F10 = 隐身穿透/恢复 | F11 = 启动/暂停挂机)",
-            padding=5,
-        )
-        bot_frame.pack(side="bottom", fill="x", padx=8, pady=4)
+        self.lbl_hwnd = ttk.Label(left_top, text="未绑定(按F8锁定)", foreground="blue")
+        self.lbl_hwnd.pack(side="left", padx=4)
 
-        ctrl_bar = ttk.Frame(bot_frame)
-        ctrl_bar.pack(fill="x")
-        self.btn_start = tk.Button(
-            ctrl_bar,
-            text="▶ 启动后台自动闯关 (F11)",
-            bg="#28a745",
-            fg="white",
-            font=("Microsoft YaHei", 11, "bold"),
-            padx=14,
-            pady=3,
-            command=self.toggle_bot,
-        )
-        self.btn_start.pack(side="left", padx=4)
-        self.btn_team_start = tk.Button(
-            ctrl_bar,
-            text="🤝 组队联刷",
-            bg="#2563eb",
-            fg="white",
-            font=("Microsoft YaHei", 10, "bold"),
+        # Zone 4: 独立设置小区域（集中收纳颜色主题 / 显示全图 / 标记 / 预览FPS / 隐身穿透 / 火苗校准 / 检查更新等全部基础设置）
+        settings_zone = ttk.Frame(top_frame)
+        settings_zone.pack(side="right", padx=(6, 0))
+        ttk.Button(settings_zone, text="💾保存", width=6, command=self.save_config).pack(side="left", padx=2)
+        self.btn_settings = tk.Button(
+            settings_zone,
+            text="⚙ 系统设置",
+            bg="#283347",
+            fg="#e2e8f0",
+            font=("Microsoft YaHei", 9, "bold"),
             relief="flat",
             bd=0,
             padx=10,
             pady=3,
             cursor="hand2",
-            command=self.toggle_team_bot,
+            command=self._open_settings_dialog,
         )
-        self.btn_team_start.pack(side="left", padx=4)
-        ttk.Button(ctrl_bar, text="💾 保存配置", command=self.save_config).pack(side="left", padx=4)
+        self.btn_settings.pack(side="left", padx=2)
 
-        self.lbl_cur_card_hint = ttk.Label(
-            ctrl_bar, text="画笔:未选", foreground="#555555", font=("Microsoft YaHei", 9)
+        # Zone 5: 独立固定运行日志区（专用于记录放卡日志、后台点击、组队协同与掉线自愈）
+        log_frame = ttk.LabelFrame(
+            self.root,
+            text="📜 运行日志（放卡记录 / 后台点击 / 组队与掉线自愈 | 全局快捷键：F8锁窗 · F10隐身 · F11启停）",
+            padding=4,
         )
-        self.lbl_cur_card_hint.pack(side="left", padx=6)
-        self.lbl_clear_count = ttk.Label(
-            ctrl_bar, text="🏆 已刷: 0 次", foreground="#1565c0", font=("Microsoft YaHei", 10, "bold")
-        )
-        self.lbl_clear_count.pack(side="left", padx=6)
-        ttk.Button(ctrl_bar, text="清零", width=4, command=self._reset_clear_count).pack(side="left", padx=2)
-        ttk.Label(ctrl_bar, text="目标:", font=("Microsoft YaHei", 9)).pack(side="left", padx=(4, 1))
-        self.var_target_clears = tk.StringVar(value="0")
-        self.spn_target_clears = ttk.Spinbox(
-            ctrl_bar, from_=0, to=9999, width=4, textvariable=self.var_target_clears,
-            command=self._on_target_clears_change,
-        )
-        self.spn_target_clears.pack(side="left", padx=1)
-        self.spn_target_clears.bind("<Return>", lambda _: self._on_target_clears_change())
-        self.spn_target_clears.bind("<FocusOut>", lambda _: self._on_target_clears_change())
-        self.spn_target_clears.bind("<KeyRelease>", lambda _: self._on_target_clears_change(silent_invalid=True))
-        ttk.Label(ctrl_bar, text="(0无限)", foreground="#777777", font=("Microsoft YaHei", 8)).pack(side="left", padx=(1, 4))
+        log_frame.pack(side="bottom", fill="x", padx=8, pady=(2, 5))
+
+        log_head = ttk.Frame(log_frame)
+        log_head.pack(fill="x", pady=(0, 2))
         self.lbl_bot_progress = ttk.Label(
-            ctrl_bar, text="执行进度：未运行", foreground="#d84315", font=("Microsoft YaHei", 9, "bold")
+            log_head, text="执行进度：未运行", foreground="#d84315", font=("Microsoft YaHei", 9, "bold")
         )
-        self.lbl_bot_progress.pack(side="left", padx=8)
+        self.lbl_bot_progress.pack(side="left", padx=4)
+        ttk.Button(log_head, text="📄日志文件", width=9, command=self._open_log_file).pack(side="right", padx=2)
+        ttk.Button(log_head, text="🧹清空", width=6, command=self._clear_log_box).pack(side="right", padx=2)
 
-        self.txt_log = tk.Text(bot_frame, height=4, font=("Consolas", 9))
-        self.txt_log.pack(fill="x", pady=3)
-        self.log(f"欢迎使用刷关模拟器 {APP_VERSION}！支持自动检测游戏画面、多账号独立卡组、双号组队联刷与三层智能补阵，按 F11 即可开始后台自动闯关。")
+        self.txt_log = tk.Text(log_frame, height=5, font=("Consolas", 9))
+        self.txt_log.pack(fill="x", pady=1)
+        self.log(
+            f"欢迎使用刷关模拟器 {APP_VERSION}！右侧三大工作区已整合【1.卡组配置】【2.账号管理】【3.刷关计划】，基础外观与隐身/更新请点右上角【⚙ 系统设置】。"
+        )
 
-        # 3. 中部：左右分栏（自动填满剩余高度）
+        # 中部主工作区：左侧 Zone 6 游戏实时画面 | 右侧 Zones 1/2/3 三页签共享区域
         mid_pane = ttk.PanedWindow(self.root, orient="horizontal")
         mid_pane.pack(fill="both", expand=True, padx=8, pady=2)
 
-        # --- 左侧：实时画面与交互画布 ---
-        left_frame = ttk.LabelFrame(mid_pane, text="实时游戏画面预览（左键按下方模式操作 | 右键拖拽框选识别按钮）", padding=6)
+        # --- Zone 6: 左侧纯净游戏内画面预览区 ---
+        left_frame = ttk.LabelFrame(mid_pane, text="🎮 游戏实时画面（右键拖拽可框选识别模板 / 导航图标 / 移动锚点）", padding=5)
         mid_pane.add(left_frame, weight=3)
 
-        mode_bar1 = ttk.Frame(left_frame)
-        mode_bar1.pack(fill="x", pady=1)
-        ttk.Label(mode_bar1, text="左键模式:").pack(side="left", padx=2)
-        modes_row1 = [
-            ("🖱测试点击", "test_click"),
-            ("🧑设角色位", "set_hero"),
-            ("🃏录入新卡", "add_card"),
-            ("🔄改卡坐标", "update_card_xy"),
-        ]
-        for txt, val in modes_row1:
-            ttk.Radiobutton(mode_bar1, text=txt, value=val, variable=self.click_pick_mode).pack(side="left", padx=3)
+        canvas_bar = ttk.Frame(left_frame)
+        canvas_bar.pack(fill="x", pady=(0, 2))
+        self.lbl_pick_mode_bar = ttk.Label(
+            canvas_bar, textvariable=self.var_pick_mode_disp, font=("Microsoft YaHei", 9, "bold")
+        )
+        self.lbl_pick_mode_bar.pack(side="left", padx=2)
+        ttk.Button(
+            canvas_bar, text="🖱恢复测点", width=9, command=lambda: self._switch_pick_mode("test_click")
+        ).pack(side="left", padx=4)
+        self.lbl_cur_card_hint = ttk.Label(
+            canvas_bar, text="画笔:未选", foreground="#555555", font=("Microsoft YaHei", 9)
+        )
+        self.lbl_cur_card_hint.pack(side="left", padx=6)
+        ttk.Button(canvas_bar, text="📷截图", width=6, command=self.save_snapshot_for_ai).pack(side="right", padx=2)
+        self.lbl_fps = ttk.Label(canvas_bar, text="[0 FPS]", foreground="#2e7d32", width=8)
+        self.lbl_fps.pack(side="right", padx=2)
 
-        mode_bar2 = ttk.Frame(left_frame)
-        mode_bar2.pack(fill="x", pady=1)
-        modes_row2 = [
-            ("🟢加放卡点", "add_place"),
-            ("🔵改选中落点", "update_place_xy"),
-            ("📌加进图步", "add_enter"),
-            ("🏁加收尾步", "add_finish"),
-        ]
-        for txt, val in modes_row2:
-            ttk.Radiobutton(mode_bar2, text=txt, value=val, variable=self.click_pick_mode).pack(side="left", padx=3)
-
-        self.canvas = tk.Canvas(left_frame, bg="#1e1e1e", width=620, height=440, cursor="crosshair")
-        self.canvas.pack(fill="both", expand=True, pady=2)
+        self.canvas = tk.Canvas(left_frame, bg="#1e1e1e", width=660, height=480, cursor="crosshair")
+        self.canvas.pack(fill="both", expand=True, pady=1)
         self.canvas.bind("<Button-1>", self._on_canvas_left_click)
         self.canvas.bind("<ButtonPress-3>", self._on_canvas_right_down)
         self.canvas.bind("<B3-Motion>", self._on_canvas_right_drag)
         self.canvas.bind("<ButtonRelease-3>", self._on_canvas_right_up)
         self.canvas.bind("<Configure>", self._on_canvas_resize)
 
-        # --- 右侧：4 个核心功能页签 ---
+        # --- Zones 1, 2, 3 共用右侧主区域（3 个清晰页签 + 内部按分类折叠展开框） ---
         right_frame = ttk.Frame(mid_pane)
         mid_pane.add(right_frame, weight=2)
 
         self.notebook = ttk.Notebook(right_frame)
         self.notebook.pack(fill="both", expand=True)
 
-        self._build_tab_cards()
-        self._build_tab_placements()
-        self._build_tab_enter()
-        self._build_tab_finish()
+        self._build_tab_deck_config()
         self._build_tab_accounts()
+        self._build_tab_stage_plan()
 
-    # ---- Tab 1: 卡组卡片库 ----
-    def _build_tab_cards(self):
+    # ---- Zone 1: 卡组配置区（方案管理 + 录入卡片库 + 布阵落点 + 角色/火苗/移动板块 + 进图开战/模板/结算） ----
+    def _build_tab_deck_config(self):
         tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text="1.卡片库")
+        self.tab_deck_cfg = tab
+        self.notebook.add(tab, text="1.卡组配置")
 
-        self.lbl_cards_tip = ttk.Label(
+        # 折叠框 A：卡组方案管理
+        self.sec_deck_mgr = self._make_section(
             tab,
-            text="📌 进战斗选【🃏录入新卡】，点左侧顶部卡槽即可保存（自动截小图标）",
+            "📁 方案管理（新建 / 复制 / 改名 / 导入导出）",
+            expanded=False,
+            summary="切换或管理当前账号卡组方案",
+            pady=(1, 2),
+        )
+        drow = ttk.Frame(self.sec_deck_mgr.body)
+        drow.pack(fill="x", pady=1)
+        ttk.Button(drow, text="➕新建", width=6, command=self._create_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="📑复制", width=6, command=self._clone_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="✏改名", width=6, command=self._rename_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="🗑删", width=4, command=self._delete_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="💾导出", width=6, command=self._export_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="📂导入", width=6, command=self._import_deck).pack(side="left", padx=1)
+
+        # 折叠框 B：卡片库（录入新卡 / 改坐标 / 火苗 / 分层）
+        self.sec_cards = self._make_section(
+            tab,
+            "🃏 卡片库（录入新卡 / 火苗消耗 / 补阵分层）",
+            expanded=False,
+            summary="点击展开录入或编辑卡片",
+            expand_when_open=True,
+            pady=(2, 2),
+        )
+        self.lbl_cards_tip = ttk.Label(
+            self.sec_cards.body,
+            text="📌 点下方【➕录新卡】后，直接左键点击左侧战斗顶栏卡槽即可保存",
             foreground="#006600",
         )
         self.lbl_cards_tip.pack(anchor="w", pady=1)
 
-        # 底部操作按钮优先 side="bottom" 固定，小窗模式下绝不会被挤出界面！
-        bar2 = ttk.Frame(tab)
-        bar2.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(bar2, text="🏷切分层", command=self._edit_card_role).pack(side="left", padx=2)
-        ttk.Button(bar2, text="⚡测点卡槽", command=self._test_click_card).pack(side="left", padx=2)
-        ttk.Button(bar2, text="➡用选中卡去布阵", command=self._go_place_with_selected_card).pack(side="left", padx=2)
+        cbar2 = ttk.Frame(self.sec_cards.body)
+        cbar2.pack(side="bottom", fill="x", pady=1)
+        ttk.Button(cbar2, text="🏷切分层", command=self._edit_card_role).pack(side="left", padx=2)
+        ttk.Button(cbar2, text="⚡测点卡槽", command=self._test_click_card).pack(side="left", padx=2)
+        ttk.Button(cbar2, text="➡用选中卡去布阵", command=self._go_place_with_selected_card).pack(side="left", padx=2)
 
-        bar1 = ttk.Frame(tab)
-        bar1.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(bar1, text="➕录新卡", command=lambda: self._switch_pick_mode("add_card")).pack(side="left", padx=2)
-        ttk.Button(bar1, text="✏改名/火苗", command=self._rename_card).pack(side="left", padx=2)
-        ttk.Button(bar1, text="🔄改坐标", command=lambda: self._switch_pick_mode("update_card_xy")).pack(side="left", padx=2)
-        ttk.Button(bar1, text="🗑删卡", command=self._delete_card).pack(side="left", padx=2)
+        cbar1 = ttk.Frame(self.sec_cards.body)
+        cbar1.pack(side="bottom", fill="x", pady=1)
+        ttk.Button(cbar1, text="➕录新卡", command=lambda: self._switch_pick_mode("add_card")).pack(side="left", padx=2)
+        ttk.Button(cbar1, text="✏改名/火苗", command=self._rename_card).pack(side="left", padx=2)
+        ttk.Button(cbar1, text="🔄改坐标", command=lambda: self._switch_pick_mode("update_card_xy")).pack(side="left", padx=2)
+        ttk.Button(cbar1, text="🗑删卡", command=self._delete_card).pack(side="left", padx=2)
 
-        self.tree_cards = ttk.Treeview(tab, columns=("name", "role", "cost", "xy"), show="tree headings", height=6)
+        self.tree_cards = ttk.Treeview(
+            self.sec_cards.body, columns=("name", "role", "cost", "xy"), show="tree headings", height=5
+        )
         self.tree_cards.heading("#0", text="图标")
-        self.tree_cards.column("#0", width=46, anchor="center")
+        self.tree_cards.column("#0", width=44, anchor="center")
         self.tree_cards.heading("name", text="卡片名")
-        self.tree_cards.column("name", width=78, anchor="center")
+        self.tree_cards.column("name", width=76, anchor="center")
         self.tree_cards.heading("role", text="补阵定位")
-        self.tree_cards.column("role", width=96, anchor="center")
+        self.tree_cards.column("role", width=92, anchor="center")
         self.tree_cards.heading("cost", text="火苗")
-        self.tree_cards.column("cost", width=52, anchor="center")
+        self.tree_cards.column("cost", width=48, anchor="center")
         self.tree_cards.heading("xy", text="卡槽坐标")
-        self.tree_cards.column("xy", width=82, anchor="center")
+        self.tree_cards.column("xy", width=80, anchor="center")
         self.tree_cards.bind("<Double-1>", lambda _e: self._edit_card_role())
         style = ttk.Style()
         style.configure("Cards.Treeview", rowheight=34)
         self.tree_cards.configure(style="Cards.Treeview")
-        self.tree_cards.pack(fill="both", expand=True, pady=3)
+        self.tree_cards.pack(fill="both", expand=True, pady=2)
         self.tree_cards.bind("<<TreeviewSelect>>", self._on_card_tree_select)
 
-    # ---- Tab 2: 自由放卡布阵 ----
-    def _build_tab_placements(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text="2.放卡布阵")
+        # 折叠框 C：放卡布阵主工作区（默认展开，给步骤列表最大空间）
+        self.sec_placements = self._make_section(
+            tab,
+            "🎯 放卡布阵（选卡画笔 / 加放卡点 / 批量编辑）",
+            expanded=True,
+            summary="0 步",
+            expand_when_open=True,
+            pady=(2, 2),
+        )
+        self.quick_cards_box = ttk.Frame(self.sec_placements.body)
+        self.quick_cards_box.pack(fill="x", pady=(0, 2))
 
-        # 开局先放置角色配置区
-        hero_frame = ttk.LabelFrame(tab, text="开局先放置角色（进战斗后先放人物到指定格子，再开始下卡）", padding=4)
-        hero_frame.pack(fill="x", pady=2)
+        erow3 = ttk.Frame(self.sec_placements.body)
+        erow3.pack(side="bottom", fill="x", pady=1)
+        self.var_insert_after = tk.BooleanVar(value=True)
+        ttk.Checkbutton(erow3, text="📌新步插在选中后", variable=self.var_insert_after).pack(side="left", padx=2)
+        ttk.Button(erow3, text="📐对齐坐标", command=self._open_rescale_coords_dialog).pack(side="right", padx=1)
+        ttk.Button(erow3, text="🔄批量换卡", command=self._batch_replace_place_card).pack(side="right", padx=1)
 
-        hrow1 = ttk.Frame(hero_frame)
-        hrow1.pack(fill="x", pady=1)
-        self.var_hero_en = tk.BooleanVar(value=True)
-        self.var_hero_cont = tk.BooleanVar(value=True)
-        self.var_hero_start = tk.BooleanVar(value=False)
-        ttk.Checkbutton(hrow1, text="开局先放角色", variable=self.var_hero_en, command=self._save_hero_ui).pack(side="left", padx=3)
-        ttk.Checkbutton(hrow1, text="继续战斗后也放", variable=self.var_hero_cont, command=self._save_hero_ui).pack(side="left", padx=3)
-        ttk.Checkbutton(hrow1, text="按F11启动立即先放", variable=self.var_hero_start, command=self._save_hero_ui).pack(side="left", padx=3)
+        erow2 = ttk.Frame(self.sec_placements.body)
+        erow2.pack(side="bottom", fill="x", pady=1)
+        ttk.Button(erow2, text="🟢加放卡", width=7, command=lambda: self._switch_pick_mode("add_place")).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🔵改点", width=6, command=lambda: self._switch_pick_mode("update_place_xy")).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⬆", width=3, command=lambda: self._move_place_step(-1)).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⬇", width=3, command=lambda: self._move_place_step(1)).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🎯移至", width=6, command=self._move_place_to_index).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⏯开关", width=5, command=self._toggle_place_enabled).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🗑删", width=4, command=self._del_place_step).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⏱全改", width=5, command=self._batch_set_delay).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⚡测", width=4, command=self._test_single_place).pack(side="left", padx=1)
 
-        hrow2 = ttk.Frame(hero_frame)
-        hrow2.pack(fill="x", pady=2)
-        self.lbl_hero_xy = ttk.Label(hrow2, text="落点:(960,660)", foreground="#e65100", font=("Microsoft YaHei", 9, "bold"))
-        self.lbl_hero_xy.pack(side="left", padx=2)
-        ttk.Label(hrow2, text="加载等(s):").pack(side="left")
-        self.ent_hero_wait = ttk.Entry(hrow2, width=4)
-        self.ent_hero_wait.pack(side="left", padx=1)
-        ttk.Label(hrow2, text="放后等(s):").pack(side="left")
-        self.ent_hero_wait_after = ttk.Entry(hrow2, width=4)
-        self.ent_hero_wait_after.pack(side="left", padx=1)
-        ttk.Label(hrow2, text="补点:").pack(side="left")
-        self.ent_hero_clicks = ttk.Entry(hrow2, width=2)
-        self.ent_hero_clicks.pack(side="left", padx=1)
-        ttk.Button(hrow2, text="保存", width=4, command=self._save_hero_ui).pack(side="left", padx=2)
-        ttk.Button(hrow2, text="🧑 设角色位", command=lambda: self._switch_pick_mode("set_hero")).pack(side="left", padx=2)
-        ttk.Button(hrow2, text="⚡ 测放", width=6, command=self._test_place_hero).pack(side="left", padx=1)
-
-        # 快捷选卡按钮区
-        quick_frame = ttk.LabelFrame(tab, text="选好卡片后点左侧场地添加放卡点", padding=3)
-        quick_frame.pack(fill="x", pady=2)
-        self.quick_cards_box = ttk.Frame(quick_frame)
-        self.quick_cards_box.pack(fill="x")
-
-        # 底部选项与单步编辑区优先 side="bottom" 固定，小窗模式下绝不被挤出！
-        self.var_auto_fire = tk.BooleanVar(value=self.config.get("auto_collect_fire", False))
-        self.var_wait_fire = tk.BooleanVar(value=self.config.get("wait_for_fire", True))
-        self.var_verify_placed = tk.BooleanVar(value=self.config.get("verify_placed", True))
-        self.var_loop_place = tk.BooleanVar(value=self.config.get("loop_placements", False))
-
-        smart_opts_bar = ttk.Frame(tab)
-        smart_opts_bar.pack(side="bottom", fill="x", pady=1)
-        ttk.Checkbutton(
-            smart_opts_bar,
-            text="🧠 回点验亮确认放卡",
-            variable=self.var_verify_placed,
-            command=self._update_fire_cfg,
-        ).pack(side="left", padx=2)
-        ttk.Checkbutton(
-            smart_opts_bar,
-            text="🔁 三层智能补阵",
-            variable=self.var_loop_place,
-            command=self._update_fire_cfg,
-        ).pack(side="left", padx=4)
-
-        fire_opts_bar = ttk.Frame(tab)
-        fire_opts_bar.pack(side="bottom", fill="x", pady=1)
-        ttk.Checkbutton(
-            fire_opts_bar,
-            text="后台扫火苗",
-            variable=self.var_auto_fire,
-            command=self._update_fire_cfg,
-        ).pack(side="left", padx=2)
-        ttk.Checkbutton(
-            fire_opts_bar,
-            text="🔥 按火苗消耗等火",
-            variable=self.var_wait_fire,
-            command=self._update_fire_cfg,
-        ).pack(side="left", padx=6)
-
-        # 单步编辑调整区（自由改点击哪张卡、放哪里、等待时间）
-        edit_frame = ttk.LabelFrame(tab, text="调整选中放卡步骤", padding=4)
-        edit_frame.pack(side="bottom", fill="x", pady=2)
-
-        erow1 = ttk.Frame(edit_frame)
-        erow1.pack(fill="x", pady=1)
+        erow1 = ttk.Frame(self.sec_placements.body)
+        erow1.pack(side="bottom", fill="x", pady=1)
         ttk.Label(erow1, text="卡:").pack(side="left")
         self.edit_card_combo = ttk.Combobox(erow1, width=10, state="readonly")
         self.edit_card_combo.pack(side="left", padx=2)
@@ -2706,35 +3155,12 @@ class MeishiBotGUI:
         self.ent_delay.pack(side="left", padx=1)
         ttk.Button(erow1, text="✔应用", width=6, command=self._apply_place_edit).pack(side="left", padx=2)
 
-        erow2 = ttk.Frame(edit_frame)
-        erow2.pack(fill="x", pady=1)
-        ttk.Button(erow2, text="🔵改点", width=6, command=lambda: self._switch_pick_mode("update_place_xy")).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⬆", width=3, command=lambda: self._move_place_step(-1)).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⬇", width=3, command=lambda: self._move_place_step(1)).pack(side="left", padx=1)
-        ttk.Button(erow2, text="🎯移至", width=6, command=self._move_place_to_index).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⏯开关", width=6, command=self._toggle_place_enabled).pack(side="left", padx=1)
-        ttk.Button(erow2, text="🗑删", width=4, command=self._del_place_step).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⏱全改", width=6, command=self._batch_set_delay).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⚡测", width=4, command=self._test_single_place).pack(side="left", padx=1)
-
-        erow3 = ttk.Frame(edit_frame)
-        erow3.pack(fill="x", pady=1)
-        self.var_insert_after = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            erow3,
-            text="📌 添加新步时直接插入到【当前选中行之后】",
-            variable=self.var_insert_after,
-        ).pack(side="left", padx=2)
-        ttk.Button(erow3, text="📐对齐新浏览器坐标", command=self._open_rescale_coords_dialog).pack(side="right", padx=2)
-        ttk.Button(erow3, text="🔄批量换卡", command=self._batch_replace_place_card).pack(side="right", padx=2)
-
-        # 放卡步骤列表（自动填充中间剩余高度）
         self.tree_place = ttk.Treeview(
-            tab, columns=("idx", "enabled", "card", "pos", "delay"), show="headings", height=5
+            self.sec_placements.body, columns=("idx", "enabled", "card", "pos", "delay"), show="headings", height=6
         )
         for col, title, w in [
-            ("idx", "序", 32),
-            ("enabled", "启", 32),
+            ("idx", "序", 30),
+            ("enabled", "启", 30),
             ("card", "点击哪张卡", 132),
             ("pos", "放到哪里", 90),
             ("delay", "等(s)", 46),
@@ -2745,7 +3171,6 @@ class MeishiBotGUI:
         self.tree_place.bind("<<TreeviewSelect>>", self._on_place_tree_select)
         self.tree_place.bind("<Button-3>", self._show_place_context_menu)
 
-        # 右键快捷菜单（方便在中间快速插入、复制、瞬移序号）
         self.place_menu = tk.Menu(self.root, tearoff=0)
         self.place_menu.add_command(label="🎯 移动到指定序号...", command=self._move_place_to_index)
         self.place_menu.add_command(label="📋 在下方复制这一步", command=self._duplicate_place_step)
@@ -2755,132 +3180,162 @@ class MeishiBotGUI:
         self.place_menu.add_separator()
         self.place_menu.add_command(label="🗑 删除这一步", command=self._del_place_step)
 
-    # ---- Tab 3: 自动选卡组进图 ----
-    def _build_tab_enter(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text="3.选卡开战")
-
-        ttk.Label(tab, text="识别到房间界面时依次点击（可按关卡自定义）：").pack(anchor="w")
-
-        bar = ttk.Frame(tab)
-        bar.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(bar, text="➕添加点击点", command=lambda: self._switch_pick_mode("add_enter")).pack(side="left", padx=2)
-        ttk.Button(bar, text="🗑删选中", command=self._del_enter_step).pack(side="left", padx=2)
-        ttk.Button(bar, text="🚀测试开战", command=self._test_run_enter).pack(side="left", padx=4)
-
-        self.tree_enter = ttk.Treeview(tab, columns=("name", "x", "y", "delay"), show="headings", height=6)
-        for col, title, w in [("name", "步骤说明", 150), ("x", "X", 55), ("y", "Y", 55), ("delay", "等(s)", 50)]:
-            self.tree_enter.heading(col, text=title)
-            self.tree_enter.column(col, width=w, anchor="center")
-        self.tree_enter.pack(fill="both", expand=True, pady=3)
-
-    # ---- Tab 4: 继续战斗与结束收尾 ----
-    def _build_tab_finish(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text="4.继续与收尾")
-
-        self.lbl_finish_tip = ttk.Label(
+        # 折叠框 D：开局角色、火苗补阵与移动板块设置
+        self.sec_hero = self._make_section(
             tab,
-            text="右键框选保存识别模板（4张模板与收尾步骤默认全关卡通用）：",
-            foreground="#333333",
+            "🧑 开局角色、火苗策略与移动板块追踪",
+            expanded=False,
+            summary="点击展开调整",
+            pady=(2, 2),
         )
-        self.lbl_finish_tip.pack(anchor="w")
+        hrow1 = ttk.Frame(self.sec_hero.body)
+        hrow1.pack(fill="x", pady=1)
+        self.var_hero_en = tk.BooleanVar(value=True)
+        self.var_hero_cont = tk.BooleanVar(value=True)
+        self.var_hero_start = tk.BooleanVar(value=False)
+        ttk.Checkbutton(hrow1, text="开局先放角色", variable=self.var_hero_en, command=self._save_hero_ui).pack(side="left", padx=2)
+        ttk.Checkbutton(hrow1, text="继续后也放", variable=self.var_hero_cont, command=self._save_hero_ui).pack(side="left", padx=2)
+        ttk.Checkbutton(hrow1, text="启动立即放", variable=self.var_hero_start, command=self._save_hero_ui).pack(side="left", padx=2)
 
-        tpl_bar = ttk.Frame(tab)
-        tpl_bar.pack(fill="x", pady=2)
+        hrow2 = ttk.Frame(self.sec_hero.body)
+        hrow2.pack(fill="x", pady=1)
+        self.lbl_hero_xy = ttk.Label(hrow2, text="落点:(960,660)", foreground="#e65100", font=("Microsoft YaHei", 9, "bold"))
+        self.lbl_hero_xy.pack(side="left", padx=2)
+        ttk.Label(hrow2, text="前等:").pack(side="left")
+        self.ent_hero_wait = ttk.Entry(hrow2, width=4)
+        self.ent_hero_wait.pack(side="left", padx=1)
+        ttk.Label(hrow2, text="后等:").pack(side="left")
+        self.ent_hero_wait_after = ttk.Entry(hrow2, width=4)
+        self.ent_hero_wait_after.pack(side="left", padx=1)
+        ttk.Label(hrow2, text="点:").pack(side="left")
+        self.ent_hero_clicks = ttk.Entry(hrow2, width=2)
+        self.ent_hero_clicks.pack(side="left", padx=1)
+        ttk.Button(hrow2, text="存", width=3, command=self._save_hero_ui).pack(side="left", padx=1)
+        ttk.Button(hrow2, text="🧑设位", width=6, command=lambda: self._switch_pick_mode("set_hero")).pack(side="left", padx=1)
+        ttk.Button(hrow2, text="⚡测", width=4, command=self._test_place_hero).pack(side="left", padx=1)
+
+        self.var_auto_fire = tk.BooleanVar(value=self.config.get("auto_collect_fire", False))
+        self.var_wait_fire = tk.BooleanVar(value=self.config.get("wait_for_fire", True))
+        self.var_verify_placed = tk.BooleanVar(value=self.config.get("verify_placed", True))
+        self.var_loop_place = tk.BooleanVar(value=self.config.get("loop_placements", False))
+        self.var_moving_tiles = tk.BooleanVar(value=False)
+        self.var_bind_anchor = tk.StringVar(value="(固定坐标)")
+
+        frow1 = ttk.Frame(self.sec_hero.body)
+        frow1.pack(fill="x", pady=(3, 1))
+        ttk.Checkbutton(frow1, text="后台扫火", variable=self.var_auto_fire, command=self._update_fire_cfg).pack(side="left", padx=2)
+        ttk.Checkbutton(frow1, text="🔥等火", variable=self.var_wait_fire, command=self._update_fire_cfg).pack(side="left", padx=3)
+        ttk.Checkbutton(frow1, text="🧠验亮防重", variable=self.var_verify_placed, command=self._update_fire_cfg).pack(side="left", padx=3)
+        ttk.Checkbutton(frow1, text="🔁三层补阵", variable=self.var_loop_place, command=self._update_fire_cfg).pack(side="left", padx=3)
+
+        # 内嵌移动板块折叠子区
+        self.sec_moving_tiles = self._make_section(
+            self.sec_hero.body,
+            "🛸 移动板块追踪（浮空岛 / 星际专用）",
+            expanded=False,
+            summary="未启用",
+            pady=(3, 0),
+        )
+        mrow1 = ttk.Frame(self.sec_moving_tiles.body)
+        mrow1.pack(fill="x", pady=1)
+        ttk.Checkbutton(mrow1, text="延后队列防漏", variable=self.var_moving_tiles, command=self._update_fire_cfg).pack(side="left", padx=2)
+        ttk.Label(mrow1, text="板块:").pack(side="left", padx=(4, 1))
+        self.bind_anchor_combo = ttk.Combobox(
+            mrow1, textvariable=self.var_bind_anchor, values=["(固定坐标)"], width=12, state="readonly"
+        )
+        self.bind_anchor_combo.pack(side="left", padx=1)
+        ttk.Button(mrow1, text="🔗绑选中步", width=9, command=self._bind_selected_place_to_anchor).pack(side="right", padx=1)
+
+        mrow2 = ttk.Frame(self.sec_moving_tiles.body)
+        mrow2.pack(fill="x", pady=1)
+        ttk.Button(mrow2, text="➕框锚点", width=8, command=lambda: self._switch_pick_mode("add_moving_anchor")).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="📐框轨道", width=8, command=lambda: self._switch_pick_mode("set_anchor_corridor")).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="🗑删板块", width=7, command=self._delete_selected_anchor).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="⚡测追踪", width=7, command=self._test_track_selected_anchor).pack(side="right", padx=1)
+
+        # 折叠框 E：进图开战、识别模板与结算收尾
+        self.sec_enter_finish = self._make_section(
+            tab,
+            "🚀 进图开战、识别模板与结算收尾",
+            expanded=False,
+            summary="选卡开战 / 模板 / 翻牌收尾",
+            expand_when_open=True,
+            pady=(2, 1),
+        )
+        ef_body = self.sec_enter_finish.body
+        # 模板状态条
+        tpl_bar = ttk.Frame(ef_body)
+        tpl_bar.pack(fill="x", pady=1)
         self.lbl_templates = ttk.Label(tpl_bar, text="", foreground="blue")
         self.lbl_templates.pack(side="left")
-        ttk.Button(tpl_bar, text="清专属", width=7, command=self._clear_profile_templates).pack(side="right", padx=2)
+        ttk.Button(tpl_bar, text="清专属", width=6, command=self._clear_profile_templates).pack(side="right", padx=1)
         self._refresh_template_status()
 
         self.var_continue_resets = tk.BooleanVar(value=self.config.get("continue_resets_battle", False))
         ttk.Checkbutton(
-            tab,
-            text="点【继续战斗】后视为新一局重摆(深渊岛等连战图别勾！)",
+            ef_body,
+            text="点【继续战斗】后视为新一局重摆(深渊等连战图别勾！)",
             variable=self.var_continue_resets,
             command=self._update_fire_cfg,
-        ).pack(anchor="w", pady=2)
+        ).pack(anchor="w", pady=1)
 
-        ttk.Label(tab, text="检测到【战斗结束/翻牌】后执行的收尾点击：").pack(anchor="w")
+        # 进图开战步骤
+        ent_hdr = ttk.Frame(ef_body)
+        ent_hdr.pack(fill="x", pady=(2, 0))
+        ttk.Label(ent_hdr, text="📌 房间选卡开战步骤:", font=("Microsoft YaHei", 8, "bold")).pack(side="left")
+        ttk.Button(ent_hdr, text="🚀测开战", width=7, command=self._test_run_enter).pack(side="right", padx=1)
+        ttk.Button(ent_hdr, text="🗑删", width=4, command=self._del_enter_step).pack(side="right", padx=1)
+        ttk.Button(ent_hdr, text="➕加进图", width=8, command=lambda: self._switch_pick_mode("add_enter")).pack(side="right", padx=1)
 
-        bar = ttk.Frame(tab)
-        bar.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(bar, text="➕加收尾点", command=lambda: self._switch_pick_mode("add_finish")).pack(side="left", padx=2)
-        ttk.Button(bar, text="⏱改等待", command=self._edit_finish_delay).pack(side="left", padx=2)
-        ttk.Button(bar, text="🗑删选中", command=self._del_finish_step).pack(side="left", padx=2)
-        ttk.Button(bar, text="⚡测收尾", command=self._test_run_finish).pack(side="left", padx=3)
+        self.tree_enter = ttk.Treeview(ef_body, columns=("name", "x", "y", "delay"), show="headings", height=3)
+        for col, title, w in [("name", "开战步骤", 145), ("x", "X", 50), ("y", "Y", 50), ("delay", "等(s)", 46)]:
+            self.tree_enter.heading(col, text=title)
+            self.tree_enter.column(col, width=w, anchor="center")
+        self.tree_enter.pack(fill="both", expand=True, pady=1)
 
-        self.tree_finish = ttk.Treeview(tab, columns=("name", "x", "y", "delay"), show="headings", height=5)
-        for col, title, w in [("name", "收尾步骤", 130), ("x", "X", 55), ("y", "Y", 55), ("delay", "等(s)", 50)]:
+        # 结束收尾步骤
+        fin_hdr = ttk.Frame(ef_body)
+        fin_hdr.pack(fill="x", pady=(3, 0))
+        ttk.Label(fin_hdr, text="🏁 结算翻牌收尾步骤(全关通用):", font=("Microsoft YaHei", 8, "bold")).pack(side="left")
+        ttk.Button(fin_hdr, text="⚡测收尾", width=7, command=self._test_run_finish).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="🗑删", width=4, command=self._del_finish_step).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="⏱改等", width=5, command=self._edit_finish_delay).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="➕加收尾", width=8, command=lambda: self._switch_pick_mode("add_finish")).pack(side="right", padx=1)
+
+        self.tree_finish = ttk.Treeview(ef_body, columns=("name", "x", "y", "delay"), show="headings", height=3)
+        for col, title, w in [("name", "收尾步骤", 130), ("x", "X", 50), ("y", "Y", 50), ("delay", "等(s)", 46)]:
             self.tree_finish.heading(col, text=title)
             self.tree_finish.column(col, width=w, anchor="center")
-        self.tree_finish.pack(fill="both", expand=True, pady=3)
+        self.tree_finish.pack(fill="both", expand=True, pady=1)
         self._reload_finish_tree()
 
-    # ---- Tab 5: 多账号独立浏览器启动 & 加密账密自动登录 ----
+    # ---- Zone 2: 账号管理区（多账号管理 + 独立浏览器启动 + 自动登录 + 掉线自动重启重登） ----
     def _build_tab_accounts(self):
         tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text="5.账号登录")
+        self.tab_accounts = tab
+        self.notebook.add(tab, text="2.账号管理")
 
-        # 浏览器路径与登录网址栏
-        brow = ttk.Frame(tab)
-        brow.pack(fill="x", pady=2)
         detected = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
         if detected and not self.config.get("ffbrowser_path"):
             self.config["ffbrowser_path"] = detected
-        self.lbl_ff_path = ttk.Label(
-            brow,
-            text=f"浏览器: {os.path.basename(detected) if detected else '未找到FFBrowser'}",
-            font=("Microsoft YaHei", 9, "bold"),
+
+        # 折叠框 1：多账号列表、浏览器启动与一键登录（默认展开占主空间）
+        self.sec_accounts = self._make_section(
+            tab,
+            "👥 账号管理、独立浏览器启动与后台自动登录",
+            expanded=True,
+            summary="",
+            expand_when_open=True,
+            pady=(1, 2),
         )
-        self.lbl_ff_path.pack(side="left", padx=2)
-        ttk.Button(brow, text="📂数据", width=6, command=lambda: os.startfile(DATA_DIR)).pack(side="right", padx=1)
-        ttk.Button(brow, text="📥继承旧版", width=9, command=self._import_legacy_version_data).pack(side="right", padx=2)
-        ttk.Button(brow, text="📂选浏览器", width=9, command=self._choose_ffbrowser_path).pack(side="right", padx=2)
-
-        urow = ttk.Frame(tab)
-        urow.pack(fill="x", pady=2)
-        ttk.Label(urow, text="网址:").pack(side="left", padx=2)
-        self.ent_login_url = ttk.Entry(urow)
-        self.ent_login_url.insert(0, self.config.get("login_url") or DEFAULT_LOGIN_URL)
-        self.ent_login_url.pack(side="left", fill="x", expand=True, padx=2)
-        ttk.Button(urow, text="保存", width=5, command=self._save_login_url).pack(side="left", padx=2)
-
-        # 底部：登录页点位配置（优先 side="bottom" 固定）
-        pt_frame = ttk.LabelFrame(tab, text="登录页点位（登录页录一次，全账号共用；密码本机加密存盘）", padding=4)
-        pt_frame.pack(side="bottom", fill="x", pady=2)
-
-        self.lbl_login_pts = ttk.Label(pt_frame, text="", font=("Microsoft YaHei", 8))
-        self.lbl_login_pts.pack(anchor="w", pady=1)
-
-        prow1 = ttk.Frame(pt_frame)
-        prow1.pack(fill="x", pady=1)
-        ttk.Button(prow1, text="📍弹登录", width=7, command=lambda: self._switch_pick_mode("pick_login_open")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍切登录", width=7, command=lambda: self._switch_pick_mode("pick_login_tab")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍账号框", width=7, command=lambda: self._switch_pick_mode("pick_login_user")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍密码框", width=7, command=lambda: self._switch_pick_mode("pick_login_pass")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍登录钮", width=7, command=lambda: self._switch_pick_mode("pick_login_submit")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="➕进服", width=6, command=lambda: self._switch_pick_mode("add_login_after")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="🗑清", width=3, command=self._clear_login_after_clicks).pack(side="left", padx=1)
-
-        prow2 = ttk.Frame(pt_frame)
-        prow2.pack(fill="x", pady=1)
-        self.var_auto_login_bot = tk.BooleanVar(value=bool(self.config.get("auto_login_on_bot", False)))
-        ttk.Checkbutton(
-            prow2,
-            text="挂机识别到【登录页】模板(stage_login.png)自动填选中账号重登",
-            variable=self.var_auto_login_bot,
-            command=self._save_auto_login_flag,
-        ).pack(side="left", padx=2)
-
-        # 账号操作按钮栏（优先 side="bottom" 固定）
-        abar2 = ttk.Frame(tab)
+        abar2 = ttk.Frame(self.sec_accounts.body)
         abar2.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(abar2, text="🚀启动独立FFBrowser", command=self._launch_selected_account_browser).pack(side="left", padx=2)
-        ttk.Button(abar2, text="👁看此账号", width=9, command=self._view_selected_account_window).pack(side="left", padx=2)
-        ttk.Button(abar2, text="🔑后台自动登录", command=self._run_selected_account_login).pack(side="left", padx=2)
+        ttk.Button(abar2, text="🚀启动FFBrowser", command=self._launch_selected_account_browser).pack(side="left", padx=2)
+        ttk.Button(abar2, text="👁看此号", width=7, command=self._view_selected_account_window).pack(side="left", padx=1)
+        ttk.Button(abar2, text="🔑自动登录", width=9, command=self._run_selected_account_login).pack(side="left", padx=1)
+        ttk.Button(abar2, text="🔄重开重登", width=9, command=self._manual_reopen_selected_account).pack(side="left", padx=1)
 
-        abar1 = ttk.Frame(tab)
+        abar1 = ttk.Frame(self.sec_accounts.body)
         abar1.pack(side="bottom", fill="x", pady=2)
         ttk.Button(abar1, text="➕加号", width=6, command=self._add_account).pack(side="left", padx=1)
         ttk.Button(abar1, text="✏改", width=4, command=self._edit_account).pack(side="left", padx=1)
@@ -2889,8 +3344,12 @@ class MeishiBotGUI:
         ttk.Button(abar1, text="☑选联刷", width=8, command=self._toggle_account_team_enabled).pack(side="left", padx=1)
         ttk.Button(abar1, text="📋跨号复制", width=9, command=self._copy_deck_from_other_account).pack(side="right", padx=1)
 
-        # 中部：账号列表（含组队角色与参与联刷开关）
-        self.tree_accounts = ttk.Treeview(tab, columns=("name", "user", "role", "team", "pwd"), show="headings", height=5)
+        self.tree_accounts = ttk.Treeview(
+            self.sec_accounts.body,
+            columns=("name", "user", "role", "team", "pwd"),
+            show="headings",
+            height=7,
+        )
         for col, title, w in [
             ("name", "账号备注", 74),
             ("user", "7k7k账号", 95),
@@ -2903,8 +3362,425 @@ class MeishiBotGUI:
         self.tree_accounts.pack(fill="both", expand=True, pady=2)
         self.tree_accounts.bind("<<TreeviewSelect>>", self._on_account_select)
         self.tree_accounts.bind("<Double-1>", lambda _: self._view_selected_account_window())
+
+        # 折叠框 2：自动登录点位与掉线重登设置（默认展开或折叠，底部固定）
+        self.sec_login_pts = self._make_section(
+            tab,
+            "🔑 自动登录点位与掉线自动重登",
+            expanded=False,
+            summary="点击展开录点",
+            pack_side="bottom",
+            pady=(2, 1),
+        )
+        self.lbl_login_pts = ttk.Label(self.sec_login_pts.body, text="", font=("Microsoft YaHei", 8))
+        self.lbl_login_pts.pack(anchor="w", pady=1)
+
+        prow1 = ttk.Frame(self.sec_login_pts.body)
+        prow1.pack(fill="x", pady=1)
+        ttk.Button(prow1, text="📍弹登录", width=7, command=lambda: self._switch_pick_mode("pick_login_open")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍切登录", width=7, command=lambda: self._switch_pick_mode("pick_login_tab")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍账号框", width=7, command=lambda: self._switch_pick_mode("pick_login_user")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍密码框", width=7, command=lambda: self._switch_pick_mode("pick_login_pass")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍登录钮", width=7, command=lambda: self._switch_pick_mode("pick_login_submit")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="➕进服", width=6, command=lambda: self._switch_pick_mode("add_login_after")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="🗑清", width=3, command=self._clear_login_after_clicks).pack(side="left", padx=1)
+
+        prow2 = ttk.Frame(self.sec_login_pts.body)
+        prow2.pack(fill="x", pady=1)
+        self.var_auto_reopen_disconnect = tk.BooleanVar(
+            value=bool(self.config.get("auto_reopen_on_disconnect", True))
+        )
+        ttk.Checkbutton(
+            prow2,
+            text="🔌 掉线(异地登录/断开连接)自动关网页重启→重登→回关",
+            variable=self.var_auto_reopen_disconnect,
+            command=self._save_auto_login_flag,
+        ).pack(side="left", padx=2)
+
+        prow3 = ttk.Frame(self.sec_login_pts.body)
+        prow3.pack(fill="x", pady=1)
+        self.var_auto_login_bot = tk.BooleanVar(value=bool(self.config.get("auto_login_on_bot", False)))
+        ttk.Checkbutton(
+            prow3,
+            text="挂机识别到【登录页】模板(stage_login.png)自动填账号重登",
+            variable=self.var_auto_login_bot,
+            command=self._save_auto_login_flag,
+        ).pack(side="left", padx=2)
+
         self._reload_accounts_tree()
         self._refresh_login_pts_label()
+
+    # ---- Zone 3: 计划刷关 / 直接刷关区（直接启动 + 多套命名刷关计划 + 双人同步不同卡组 + 分类关卡库） ----
+    def _build_tab_stage_plan(self):
+        tab = ttk.Frame(self.notebook, padding=5)
+        self.tab_stage_plan = tab
+        self.notebook.add(tab, text="3.刷关计划")
+
+        # 顶部常驻：直接刷关与双人组队启停区
+        run_card = ttk.LabelFrame(tab, text="▶ 直接刷关 / 双人同步联刷控制", padding=5)
+        run_card.pack(fill="x", pady=(1, 3))
+
+        rrow1 = ttk.Frame(run_card)
+        rrow1.pack(fill="x", pady=1)
+        self.btn_start = tk.Button(
+            rrow1,
+            text="▶ 启动后台自动闯关 (F11)",
+            bg="#28a745",
+            fg="white",
+            font=("Microsoft YaHei", 10, "bold"),
+            relief="flat",
+            bd=0,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            command=self.toggle_bot,
+        )
+        self.btn_start.pack(side="left", padx=2)
+        self.btn_team_start = tk.Button(
+            rrow1,
+            text="🤝 双人组队联刷",
+            bg="#2563eb",
+            fg="white",
+            font=("Microsoft YaHei", 10, "bold"),
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self.toggle_team_bot,
+        )
+        self.btn_team_start.pack(side="left", padx=4)
+        self.lbl_clear_count = ttk.Label(
+            rrow1, text="🏆 已刷: 0 次", foreground="#1565c0", font=("Microsoft YaHei", 9, "bold")
+        )
+        self.lbl_clear_count.pack(side="left", padx=4)
+        ttk.Button(rrow1, text="清零", width=4, command=self._reset_clear_count).pack(side="right", padx=1)
+
+        rrow2 = ttk.Frame(run_card)
+        rrow2.pack(fill="x", pady=(3, 1))
+        ttk.Label(rrow2, text="🗺直接选关:", font=("Microsoft YaHei", 9)).pack(side="left", padx=(2, 2))
+        self.quick_stage_combo = ttk.Combobox(
+            rrow2, textvariable=self.var_quick_stage, width=16, state="readonly"
+        )
+        self.quick_stage_combo.pack(side="left", padx=2, fill="x", expand=True)
+        self.quick_stage_combo.bind("<<ComboboxSelected>>", self._on_quick_stage_select)
+
+        ttk.Label(rrow2, text="目标次数:", font=("Microsoft YaHei", 9)).pack(side="left", padx=(6, 1))
+        self.var_target_clears = tk.StringVar(value="0")
+        self.spn_target_clears = ttk.Spinbox(
+            rrow2, from_=0, to=9999, width=4, textvariable=self.var_target_clears,
+            command=self._on_target_clears_change,
+        )
+        self.spn_target_clears.pack(side="left", padx=1)
+        self.spn_target_clears.bind("<Return>", lambda _: self._on_target_clears_change())
+        self.spn_target_clears.bind("<FocusOut>", lambda _: self._on_target_clears_change())
+        self.spn_target_clears.bind("<KeyRelease>", lambda _: self._on_target_clears_change(silent_invalid=True))
+        ttk.Label(rrow2, text="(0无限)", foreground="#777777", font=("Microsoft YaHei", 8)).pack(side="left", padx=(1, 2))
+
+        # 折叠框 1：多套命名刷关计划队列（支持创建不同计划 + 双人同步各自指定不同卡组）
+        self.sec_stage_plan = self._make_section(
+            tab,
+            "🎯 计划刷关队列（可建多套计划 / 双人可用不同卡组）",
+            expanded=True,
+            summary="未启用队列",
+            expand_when_open=True,
+            pady=(2, 2),
+        )
+        plan_sel_bar = ttk.Frame(self.sec_stage_plan.body)
+        plan_sel_bar.pack(fill="x", pady=1)
+        ttk.Label(plan_sel_bar, text="当前计划:").pack(side="left", padx=2)
+        self.plan_name_combo = ttk.Combobox(
+            plan_sel_bar, textvariable=self.var_active_plan_name, width=13, state="readonly"
+        )
+        self.plan_name_combo.pack(side="left", padx=2)
+        self.plan_name_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_plan_name_select())
+        ttk.Button(plan_sel_bar, text="➕新计划", width=7, command=self._create_named_stage_plan).pack(side="left", padx=1)
+        ttk.Button(plan_sel_bar, text="✏改名", width=5, command=self._rename_named_stage_plan).pack(side="left", padx=1)
+        ttk.Button(plan_sel_bar, text="🗑删", width=4, command=self._delete_named_stage_plan).pack(side="left", padx=1)
+
+        prow_top = ttk.Frame(self.sec_stage_plan.body)
+        prow_top.pack(fill="x", pady=1)
+        ttk.Checkbutton(
+            prow_top,
+            text="启用当前计划自动换关",
+            variable=self.var_stage_plan_enabled,
+            command=self._on_toggle_stage_plan_enabled,
+        ).pack(side="left", padx=2)
+        ttk.Checkbutton(
+            prow_top,
+            text="🤝双人队员跟随房主换关",
+            variable=self.var_team_follow_plan,
+            command=self._on_toggle_team_follow_plan,
+        ).pack(side="left", padx=6)
+
+        pbar = ttk.Frame(self.sec_stage_plan.body)
+        pbar.pack(side="bottom", fill="x", pady=2)
+        ttk.Button(pbar, text="➕加关卡", width=8, command=self._add_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="✏改次数/卡组", width=11, command=self._edit_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⬆", width=3, command=lambda: self._move_stage_plan_item(-1)).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⬇", width=3, command=lambda: self._move_stage_plan_item(1)).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⏯开关", width=5, command=self._toggle_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="🗑删", width=4, command=self._delete_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="🔄清进度", width=7, command=self._reset_stage_plan_progress).pack(side="right", padx=1)
+
+        self.tree_stage_plan = ttk.Treeview(
+            self.sec_stage_plan.body,
+            columns=("idx", "stage", "deck", "mdeck", "progress", "state"),
+            show="headings",
+            height=5,
+        )
+        for col, title, w in [
+            ("idx", "序", 26),
+            ("stage", "分类 / 关卡名", 118),
+            ("deck", "房主/单刷卡组", 74),
+            ("mdeck", "队员卡组", 68),
+            ("progress", "进度", 54),
+            ("state", "状态", 48),
+        ]:
+            self.tree_stage_plan.heading(col, text=title)
+            self.tree_stage_plan.column(col, width=w, anchor="center")
+        self.tree_stage_plan.pack(fill="both", expand=True, pady=2)
+        self.tree_stage_plan.bind("<Double-1>", lambda _e: self._edit_stage_plan_item())
+
+        # 折叠框 2：按名字分类的关卡库（默认折叠，点开可增删分类/关卡或加入计划）
+        self.sec_stage_catalog = self._make_section(
+            tab,
+            "📂 关卡分类库（按岛屿/副本分类，内置 79 关）",
+            expanded=False,
+            summary="9 分类 / 79 关卡",
+            expand_when_open=True,
+            pady=(2, 2),
+        )
+        cat_bar = ttk.Frame(self.sec_stage_catalog.body)
+        cat_bar.pack(fill="x", pady=1)
+        ttk.Label(cat_bar, text="分类:").pack(side="left", padx=2)
+        self.stage_cat_combo = ttk.Combobox(
+            cat_bar, textvariable=self.var_stage_cat_filter, width=11, state="readonly"
+        )
+        self.stage_cat_combo.pack(side="left", padx=2)
+        self.stage_cat_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_stage_cat_filter_change())
+        ttk.Button(cat_bar, text="➕新类", width=6, command=self._add_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="✏改类", width=5, command=self._rename_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="🗑删类", width=5, command=self._delete_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="📥内置全关", width=9, command=self._import_builtin_stage_catalog).pack(side="right", padx=1)
+
+        sbar = ttk.Frame(self.sec_stage_catalog.body)
+        sbar.pack(side="bottom", fill="x", pady=2)
+        ttk.Button(sbar, text="➕加关", width=6, command=self._add_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="✏改关", width=5, command=self._edit_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="🗑删关", width=5, command=self._delete_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="➡加进计划", width=9, command=self._quick_add_selected_stage_to_plan).pack(side="left", padx=2)
+        ttk.Button(sbar, text="🧭编路线", width=7, command=self._open_nav_editor_for_selected).pack(side="left", padx=1)
+        ttk.Button(sbar, text="🧪测进关", width=7, command=self._test_navigate_selected_stage).pack(side="right", padx=1)
+
+        self.tree_stages = ttk.Treeview(
+            self.sec_stage_catalog.body,
+            columns=("cat", "name", "deck", "nav"),
+            show="headings",
+            height=4,
+        )
+        for col, title, w in [
+            ("cat", "分类", 68),
+            ("name", "关卡名", 104),
+            ("deck", "默认卡组", 76),
+            ("nav", "导航路线", 102),
+        ]:
+            self.tree_stages.heading(col, text=title)
+            self.tree_stages.column(col, width=w, anchor="center")
+        self.tree_stages.pack(fill="both", expand=True, pady=2)
+        self.tree_stages.bind("<<TreeviewSelect>>", lambda _e: self._reload_nav_steps_tree())
+        self.tree_stages.bind("<Double-1>", lambda _e: self._open_nav_editor_for_selected())
+
+        # 折叠框 3：进关 / 退房 / 组队入房 导航步骤录制
+        self.sec_stage_nav = self._make_section(
+            tab,
+            "🧭 自动找关 / 退房 / 组队入房 路线录制",
+            expanded=False,
+            summary="支持坐标 / 识图 / 中文识字(OCR)",
+            expand_when_open=True,
+            pady=(2, 1),
+        )
+        nrow1 = ttk.Frame(self.sec_stage_nav.body)
+        nrow1.pack(fill="x", pady=1)
+        ttk.Label(nrow1, text="路线:").pack(side="left", padx=2)
+        self._nav_scope_labels = [
+            ("stage_enter", "🚪 选中关卡进房(单刷/默认)"),
+            ("cat_enter", "📂 所属分类进岛(同分类共享)"),
+            ("stage_host", "👑 选中关卡房主建房(可选)"),
+            ("stage_member", "🙋 选中关卡队员入房(可选)"),
+            ("global_member", "🤝 全局队员跟随入房(共用)"),
+            ("global_exit", "🔙 全局退房回地图(换关共用)"),
+        ]
+        self.nav_scope_combo = ttk.Combobox(
+            nrow1,
+            values=[lbl for _, lbl in self._nav_scope_labels],
+            width=26,
+            state="readonly",
+        )
+        self.nav_scope_combo.current(0)
+        self.nav_scope_combo.pack(side="left", padx=2, fill="x", expand=True)
+        self.nav_scope_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_nav_scope_change())
+        ttk.Button(nrow1, text="🧪测路线", width=7, command=self._test_current_nav_route).pack(side="right", padx=1)
+
+        nbar = ttk.Frame(self.sec_stage_nav.body)
+        nbar.pack(side="bottom", fill="x", pady=2)
+        ttk.Button(nbar, text="📍录坐标", width=7, command=lambda: self._switch_pick_mode("add_nav_click")).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🖼框找图", width=7, command=lambda: self._switch_pick_mode("add_nav_template")).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🔤识字找关", width=9, command=self._add_nav_ocr_step).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⏱改等", width=5, command=self._edit_nav_step_delay).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⬆", width=3, command=lambda: self._move_nav_step(-1)).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⬇", width=3, command=lambda: self._move_nav_step(1)).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🗑删", width=4, command=self._delete_nav_step).pack(side="left", padx=1)
+
+        self.tree_nav_steps = ttk.Treeview(
+            self.sec_stage_nav.body,
+            columns=("idx", "type", "name", "target", "delay"),
+            show="headings",
+            height=4,
+        )
+        for col, title, w in [
+            ("idx", "序", 26),
+            ("type", "方式", 52),
+            ("name", "步骤说明", 110),
+            ("target", "坐标 / 模板 / 文字", 120),
+            ("delay", "等(s)", 44),
+        ]:
+            self.tree_nav_steps.heading(col, text=title)
+            self.tree_nav_steps.column(col, width=w, anchor="center")
+        self.tree_nav_steps.pack(fill="both", expand=True, pady=2)
+
+    # ---- Zone 4: 独立【⚙ 系统设置】统一配置弹窗 ----
+    def _open_settings_dialog(self):
+        if self._widget_alive(getattr(self, "_settings_win", None)):
+            self._settings_win.lift()
+            self._settings_win.focus_force()
+            return
+        th = self._cur_theme()
+        win = tk.Toplevel(self.root)
+        self._settings_win = win
+        win.title(f"⚙ 系统设置 - 刷关模拟器 {APP_VERSION}")
+        win.geometry("560x520")
+        win.resizable(True, True)
+        win.configure(bg=th["card"])
+        apply_win11_titlebar(win, th)
+        win.transient(self.root)
+
+        outer = ttk.Frame(win, padding=12)
+        outer.pack(fill="both", expand=True)
+
+        # 1. 外观主题配色
+        f_theme = ttk.LabelFrame(outer, text="🎨 界面外观与主题配色", padding=8)
+        f_theme.pack(fill="x", pady=4)
+        t_row = ttk.Frame(f_theme)
+        t_row.pack(fill="x")
+        var_th = tk.StringVar(value=self.ui_theme_key)
+        for k, td in UI_THEMES.items():
+            ttk.Radiobutton(
+                t_row,
+                text=td["label"],
+                value=k,
+                variable=var_th,
+                command=lambda kk=k: self._apply_ui_theme(kk, save=True),
+            ).pack(side="left", padx=8)
+        self.btn_theme = ttk.Button(t_row, text=f"🎨{th['label']}", width=10, command=lambda: (self._cycle_ui_theme(), var_th.set(self.ui_theme_key)))
+        self.btn_theme.pack(side="right", padx=2)
+
+        # 2. 画面预览与显示
+        f_view = ttk.LabelFrame(outer, text="🖼 画面预览、显示全图与坐标标记", padding=8)
+        f_view.pack(fill="x", pady=4)
+        vr1 = ttk.Frame(f_view)
+        vr1.pack(fill="x", pady=2)
+        ttk.Checkbutton(vr1, text="开启实时画面预览", variable=self.var_live_preview).pack(side="left", padx=4)
+        ttk.Label(vr1, text="帧率:").pack(side="left", padx=(10, 2))
+        self.fps_combo = ttk.Combobox(
+            vr1, textvariable=self.var_target_fps, values=["15 FPS", "30 FPS", "60 FPS"], width=8, state="readonly"
+        )
+        self.fps_combo.pack(side="left", padx=2)
+        ttk.Checkbutton(
+            vr1, text="显示落点与坐标标记", variable=self.var_show_markers, command=self._redraw_canvas_overlays
+        ).pack(side="left", padx=10)
+
+        vr2 = ttk.Frame(f_view)
+        vr2.pack(fill="x", pady=3)
+        self.btn_crop_view = ttk.Button(vr2, text="✂去白边", width=11, command=self._toggle_preview_crop)
+        self.btn_crop_view.pack(side="left", padx=4)
+        self._update_crop_btn_label()
+        ttk.Button(vr2, text="📷保存当前截图", width=13, command=self.save_snapshot_for_ai).pack(side="left", padx=4)
+        ttk.Button(vr2, text="🔍自动寻火苗区", width=13, command=self._manual_auto_locate_fire_roi).pack(side="left", padx=4)
+        ttk.Button(vr2, text="🎯校准火苗数字", width=13, command=self._open_fire_calibrate_dialog).pack(side="left", padx=4)
+
+        # 3. 隐身穿透与全局快捷键
+        f_st = ttk.LabelFrame(outer, text="👻 隐身穿透与全局快捷键", padding=8)
+        f_st.pack(fill="x", pady=4)
+        sr1 = ttk.Frame(f_st)
+        sr1.pack(fill="x", pady=2)
+        bg_st = th["stealth_on_bg"] if self._stealth_active else th["stealth_bg"]
+        txt_st = "👁恢复显示(F10)" if self._stealth_active else "👻隐身穿透(F10)"
+        self.btn_stealth = tk.Button(
+            sr1,
+            text=txt_st,
+            bg=bg_st,
+            fg="#ffffff",
+            activebackground=bg_st,
+            activeforeground="#ffffff",
+            font=("Microsoft YaHei", 9, "bold"),
+            relief="flat",
+            bd=0,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            command=self.toggle_stealth,
+        )
+        self.btn_stealth.pack(side="left", padx=4)
+        ttk.Label(sr1, text="快捷键：F8 = 锁定游戏窗口  |  F10 = 隐身穿透/恢复  |  F11 = 启动/暂停挂机").pack(side="left", padx=8)
+
+        # 4. 浏览器路径、网址与数据目录
+        f_br = ttk.LabelFrame(outer, text="🌐 独立 Flash 浏览器与数据目录", padding=8)
+        f_br.pack(fill="x", pady=4)
+        detected = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
+        br1 = ttk.Frame(f_br)
+        br1.pack(fill="x", pady=2)
+        self.lbl_ff_path = ttk.Label(
+            br1,
+            text=f"浏览器: {os.path.basename(detected) if detected else '未找到FFBrowser'}",
+            font=("Microsoft YaHei", 9, "bold"),
+        )
+        self.lbl_ff_path.pack(side="left", padx=4)
+        ttk.Button(br1, text="📂打开数据目录", width=13, command=lambda: os.startfile(DATA_DIR)).pack(side="right", padx=2)
+        ttk.Button(br1, text="📥继承旧版数据", width=13, command=self._import_legacy_version_data).pack(side="right", padx=2)
+        ttk.Button(br1, text="📂选择浏览器", width=11, command=self._choose_ffbrowser_path).pack(side="right", padx=2)
+
+        br2 = ttk.Frame(f_br)
+        br2.pack(fill="x", pady=2)
+        ttk.Label(br2, text="登录网址:").pack(side="left", padx=4)
+        self.ent_login_url = ttk.Entry(br2, textvariable=self.var_login_url)
+        self.ent_login_url.pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(br2, text="保存网址", width=9, command=self._save_login_url).pack(side="left", padx=2)
+
+        # 5. 版本与在线检查更新
+        f_upd = ttk.LabelFrame(outer, text="🔄 版本信息与在线更新", padding=8)
+        f_upd.pack(fill="x", pady=4)
+        ur1 = ttk.Frame(f_upd)
+        ur1.pack(fill="x", pady=2)
+        ttk.Label(ur1, text=f"当前版本：刷关模拟器 v{APP_VERSION} (Flash)", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=4)
+        upd_txt = f"🆕v{self._update_badge_ver}" if self._update_badge_ver else "🔄检查更新"
+        self.btn_update = ttk.Button(ur1, text=upd_txt, width=12, command=lambda: self.check_for_updates(manual=True))
+        self.btn_update.pack(side="right", padx=4)
+
+        ttk.Button(outer, text="关闭设置", width=12, command=win.destroy).pack(pady=(8, 0))
+
+    def _clear_log_box(self):
+        if self._widget_alive(getattr(self, "txt_log", None)):
+            self.txt_log.delete("1.0", "end")
+
+    def _open_log_file(self):
+        try:
+            if not os.path.exists(LOG_FILE):
+                with open(LOG_FILE, "a", encoding="utf-8"):
+                    pass
+            os.startfile(LOG_FILE)
+        except Exception as e:
+            self.log(f"⚠ 无法打开日志文件: {e}")
 
     def log(self, msg: str):
         ts = time.strftime("%H:%M:%S")
@@ -2936,6 +3812,28 @@ class MeishiBotGUI:
 
     def _switch_pick_mode(self, mode: str):
         self.click_pick_mode.set(mode)
+        mode_labels = {
+            "test_click": "🖱测试点击",
+            "set_hero": "🧑设角色位",
+            "add_card": "🃏录入新卡",
+            "update_card_xy": "🔄改卡坐标",
+            "add_place": f"🟢加放卡({self.var_selected_card.get() or '请先选卡'})",
+            "update_place_xy": "🔵改选中落点",
+            "add_enter": "📌加进图步",
+            "add_finish": "🏁加收尾步",
+            "add_nav_click": "🧭录导航点击",
+            "add_nav_template": "🖼右键框选导航图标",
+            "add_moving_anchor": "🛸右键框选板块锚点",
+            "set_anchor_corridor": "📐右键框选活动轨道",
+            "pick_login_open": "📍弹登录钮",
+            "pick_login_tab": "📍切登录标签",
+            "pick_login_user": "📍账号输入框",
+            "pick_login_pass": "📍密码输入框",
+            "pick_login_submit": "📍登录按钮",
+            "add_login_after": "➕进服点击",
+        }
+        if hasattr(self, "var_pick_mode_disp"):
+            self.var_pick_mode_disp.set(f"当前模式：{mode_labels.get(mode, mode)}")
         hints = {
             "set_hero": "已切换为【设定开局角色放置点】模式：请直接左键点击左侧实时游戏画面中要放人物的格子！",
             "add_card": "已切换为【录入新卡片】模式：请直接左键点击左侧实时画面顶部的一张卡片槽！",
@@ -2944,6 +3842,10 @@ class MeishiBotGUI:
             "update_place_xy": "已切换为【修改放卡新位置】模式：请左键点击左侧游戏场地的新格子位置！",
             "add_enter": "已切换为【添加选卡/进图步骤】模式：请左键点击左侧画面按钮！",
             "add_finish": "已切换为【添加结束收尾步骤】模式：请左键点击左侧画面翻牌/确定位置！",
+            "add_nav_click": "已切换为【录制关卡导航点击】模式：请左键点击左侧画面中要点击的大地图/岛屿/关卡/按钮位置！",
+            "add_nav_template": "已切换为【框选关卡导航图标】模式：请在左侧画面中【右键拖拽】框选岛屿或关卡图标！",
+            "add_moving_anchor": "已切换为【框选移动板块锚点】模式：请在左侧画面【右键拖拽】框选该移动板块上不会被卡片盖住的边角/特征！",
+            "set_anchor_corridor": "已切换为【框选移动板块活动轨道】模式：请在左侧画面【右键拖拽】框选该板块会移动经过的整条轨道区域（隔离同款板块）！",
             "pick_login_open": "已切换为【设定弹出登录框按钮(可选)】：请左键点击网页左上角【登录】或中间【PLAY】按钮！",
             "pick_login_tab": "已切换为【设定切回账号登录标签(防误进注册页)】：请左键点击弹窗里的【登录/账号登录】切换标签！",
             "pick_login_user": "已切换为【设定7k7k账号输入框】：请直接左键点击左侧登录画面中的【账号输入框】！",
@@ -2981,13 +3883,30 @@ class MeishiBotGUI:
         self.var_verify_placed.set(bool(opts.get("verify_placed", True)))
         self.var_loop_place.set(bool(opts.get("loop_placements", False)))
         self.var_continue_resets.set(bool(opts.get("continue_resets_battle", False)))
+        if hasattr(self, "var_moving_tiles"):
+            self.var_moving_tiles.set(bool(opts.get("moving_tiles_mode", False)))
+        self._refresh_moving_anchors_ui()
+        if hasattr(self, "sec_fire_opts"):
+            tags = []
+            if opts.get("verify_placed", True):
+                tags.append("验亮✓")
+            if opts.get("wait_for_fire", True):
+                tags.append("等火✓")
+            if opts.get("loop_placements", False):
+                tags.append("补阵✓")
+            if opts.get("auto_collect_fire", False):
+                tags.append("扫火✓")
+            self.sec_fire_opts.set_summary(" ".join(tags) if tags else "全部未开")
 
     def _reload_hero_ui(self):
         h = self.get_cur_deck()["hero"]
         self.var_hero_en.set(bool(h.get("enabled", True)))
         self.var_hero_cont.set(bool(h.get("on_continue", True)))
         self.var_hero_start.set(bool(h.get("on_start", False)))
-        self.lbl_hero_xy.config(text=f"落点:({h.get('x', 960)},{h.get('y', 660)})")
+        xy_txt = f"({h.get('x', 960)},{h.get('y', 660)})"
+        self.lbl_hero_xy.config(text=f"落点:{xy_txt}")
+        if hasattr(self, "sec_hero"):
+            self.sec_hero.set_summary(f"{'已启用' if h.get('enabled', True) else '未启用'} {xy_txt}")
         self.ent_hero_wait.delete(0, "end")
         self.ent_hero_wait.insert(0, str(h.get("wait_before", 3.0)))
         self.ent_hero_wait_after.delete(0, "end")
@@ -3012,6 +3931,8 @@ class MeishiBotGUI:
             h["clicks"] = max(1, int(self.ent_hero_clicks.get().strip()))
         except Exception:
             pass
+        if hasattr(self, "sec_hero"):
+            self.sec_hero.set_summary(f"{'已启用' if h.get('enabled', True) else '未启用'} ({h.get('x', 960)},{h.get('y', 660)})")
         self._redraw_canvas_overlays()
         self.save_config(silent=True)
 
@@ -3218,11 +4139,13 @@ class MeishiBotGUI:
             self._stealth_root_hwnd = 0
             self._stealth_orig_exstyle = None
             self._stealth_entries = []
-            self.btn_stealth.config(
-                text="👻隐身穿透(F10)",
-                bg=self._cur_theme()["stealth_bg"],
-                activebackground=self._cur_theme()["stealth_bg"],
-            )
+            if self._widget_alive(getattr(self, "btn_stealth", None)):
+                self.btn_stealth.config(
+                    text="👻隐身穿透(F10)",
+                    bg=self._cur_theme()["stealth_bg"],
+                    activebackground=self._cur_theme()["stealth_bg"],
+                )
+            self._refresh_settings_badge()
             self.log(f"👁 已恢复 {restored} 个游戏浏览器窗口的正常显示与鼠标操作。")
         else:
             if not self.hwnd or not user32.IsWindow(self.hwnd):
@@ -3264,11 +4187,13 @@ class MeishiBotGUI:
                 self._stealth_entries = entries
                 self._stealth_root_hwnd = entries[0][0]
                 self._stealth_orig_exstyle = entries[0][1]
-                self.btn_stealth.config(
-                    text="👁恢复显示(F10)",
-                    bg=self._cur_theme()["stealth_on_bg"],
-                    activebackground=self._cur_theme()["stealth_on_bg"],
-                )
+                if self._widget_alive(getattr(self, "btn_stealth", None)):
+                    self.btn_stealth.config(
+                        text="👁恢复显示(F10)",
+                        bg=self._cur_theme()["stealth_on_bg"],
+                        activebackground=self._cur_theme()["stealth_on_bg"],
+                    )
+                self._refresh_settings_badge()
                 self.log(f"👻 已将全部 {len(entries)} 个游戏浏览器窗口设为【彻底隐身 + 鼠标穿透】！随时按 F10 或关闭本程序自动恢复。")
             else:
                 self.log("⚠ 隐身穿透开启失败，请先重新按 F8 绑定游戏窗口。")
@@ -3328,7 +4253,7 @@ class MeishiBotGUI:
 
     # ==================== 实时画面同步 (30~60 FPS GDI 加速) & 布阵落点可视化叠加 ====================
     def _update_crop_btn_label(self):
-        if not hasattr(self, "btn_crop_view"):
+        if not self._widget_alive(getattr(self, "btn_crop_view", None)):
             return
         if self.config.get("preview_crop"):
             self.btn_crop_view.configure(text="↩显示全图")
@@ -3742,16 +4667,20 @@ class MeishiBotGUI:
             plist = deck["placements"]
             sel = self.tree_place.selection()
             default_delay = 0.3 if plist else 1.2
+            cur_anc = self._get_selected_moving_anchor()
+            new_step = {"card_name": card_name, "x": gx, "y": gy, "delay": default_delay, "enabled": True}
+            if cur_anc:
+                new_step["anchor_id"] = cur_anc["id"]
             if sel and self.var_insert_after.get():
                 cur_idx = self.tree_place.index(sel[0])
-                default_delay = float(plist[cur_idx].get("delay", 0.3))
+                new_step["delay"] = float(plist[cur_idx].get("delay", 0.3))
                 insert_idx = cur_idx + 1
-                plist.insert(insert_idx, {"card_name": card_name, "x": gx, "y": gy, "delay": default_delay, "enabled": True})
+                plist.insert(insert_idx, new_step)
             else:
                 if plist:
-                    default_delay = float(plist[-1].get("delay", 0.3))
+                    new_step["delay"] = float(plist[-1].get("delay", 0.3))
                 insert_idx = len(plist)
-                plist.append({"card_name": card_name, "x": gx, "y": gy, "delay": default_delay, "enabled": True})
+                plist.append(new_step)
             self._reload_place_tree()
             # 自动选中刚插入的新行，方便连续在中间插入多步！
             items = self.tree_place.get_children()
@@ -3760,7 +4689,8 @@ class MeishiBotGUI:
                 self.tree_place.see(items[insert_idx])
             self._redraw_canvas_overlays()
             self.save_config()
-            self.log(f"✅ 已在第 {insert_idx+1} 步插入：【{card_name}】 -> ({gx}, {gy})")
+            anc_tag = f" [追:{cur_anc['name']}]" if cur_anc else ""
+            self.log(f"✅ 已在第 {insert_idx+1} 步插入：【{card_name}】{anc_tag} -> ({gx}, {gy})")
 
         elif mode == "update_place_xy":
             sel = self.tree_place.selection()
@@ -3788,6 +4718,34 @@ class MeishiBotGUI:
                 self.config.setdefault("finish_extra_clicks", []).append({"name": name, "x": gx, "y": gy, "delay": 2.0})
                 self._reload_finish_tree()
                 self.save_config()
+
+        elif mode == "add_nav_click":
+            steps_list, scope_desc = self._get_active_nav_steps_list()
+            if steps_list is None:
+                messagebox.showinfo("提示", "请先在【4.关卡计划】中选中一个关卡或切换为全局路线（退房/跟房）！")
+                return
+            name = simpledialog.askstring(
+                "添加关卡导航点击",
+                f"路线【{scope_desc}】\n坐标 ({gx}, {gy}) 的操作说明：",
+                initialvalue="点击关卡/按钮",
+            )
+            if name:
+                delay_s = simpledialog.askfloat(
+                    "点击后等待", "点击后等待画面加载秒数：", initialvalue=1.2, minvalue=0.1, maxvalue=20.0
+                )
+                steps_list.append(
+                    {
+                        "type": "click",
+                        "name": name.strip(),
+                        "x": int(gx),
+                        "y": int(gy),
+                        "delay": round(float(delay_s or 1.2), 2),
+                    }
+                )
+                self._reload_nav_steps_tree()
+                self._refresh_stage_catalog_ui()
+                self.save_config()
+                self.log(f"✅ 已向【{scope_desc}】添加导航点击：{name} ({gx}, {gy})")
 
         elif mode in ("pick_login_open", "pick_login_tab", "pick_login_user", "pick_login_pass", "pick_login_submit"):
             pts = self._get_login_points()
@@ -3860,8 +4818,20 @@ class MeishiBotGUI:
         body.pack(fill="both", expand=True)
         ttk.Label(body, text=f"已框选区域 ({gx0},{gy0}) -> ({gx1},{gy1})\n请选择将该框选区域用作什么功能：").pack(pady=6)
 
-        choice = tk.StringVar(value="__fire_roi__")
+        cur_pick = self.click_pick_mode.get()
+        if cur_pick == "add_nav_template":
+            default_choice = "__nav_template__"
+        elif cur_pick == "add_moving_anchor":
+            default_choice = "__moving_anchor__"
+        elif cur_pick == "set_anchor_corridor":
+            default_choice = "__anchor_corridor__"
+        else:
+            default_choice = "__fire_roi__"
+        choice = tk.StringVar(value=default_choice)
         opts = [
+            ("🧭 添加为【关卡导航识图步骤】(自动找图点击图标/按钮)", "__nav_template__"),
+            ("🛸 保存为【移动板块锚点】(浮空岛/星际追踪板块位移)", "__moving_anchor__"),
+            ("📐 设定为【选中板块的活动轨道框】(隔离同款移动板块)", "__anchor_corridor__"),
             ("🔥 设定为【实时火苗数字监测区】(包含外框也能自动识别)", "__fire_roi__"),
             ("✂ 设定为【预览裁剪区】(只隐藏画面两侧白边，不影响坐标)", "__preview_crop__"),
             ("🧑 开局【请放置角色】提示标志 (stage_place_hero.png)", "stage_place_hero.png"),
@@ -3870,6 +4840,7 @@ class MeishiBotGUI:
             ("🙋 组队队员【准备】按钮 (stage_ready.png，小号专用)", "stage_ready.png"),
             ("🏁 【战斗结束/翻牌结算】标志 (stage_finish.png)", "stage_finish.png"),
             ("💀 【战斗失败/退出重开】按钮 (stage_fail.png，翻车自动回房)", "stage_fail.png"),
+            ("🔌 【掉线/断开连接弹窗】标志 (stage_disconnect.png，辅助秒检掉线)", "stage_disconnect.png"),
             ("🔑 【7k7k 登录界面】标志 (stage_login.png，用于自动重登)", "stage_login.png"),
         ]
         for txt, val in opts:
@@ -3885,6 +4856,97 @@ class MeishiBotGUI:
 
         def save_tpl():
             val = choice.get()
+            if val == "__nav_template__":
+                steps_list, scope_desc = self._get_active_nav_steps_list()
+                if steps_list is None:
+                    messagebox.showwarning("提示", "请先到【4.关卡计划】选中一个关卡或选择全局导航路线！", parent=win)
+                    return
+                step_name = simpledialog.askstring(
+                    "保存关卡导航图标",
+                    f"将添加到路线【{scope_desc}】\n请输入图标/按钮名称：",
+                    initialvalue="找图点击入口",
+                    parent=win,
+                )
+                if not step_name:
+                    return
+                delay_s = simpledialog.askfloat(
+                    "点击后等待", "找到并点击后等待秒数：", initialvalue=1.5, minvalue=0.1, maxvalue=20.0, parent=win
+                )
+                fname = f"nav_{int(time.time()*1000)}.png"
+                os.makedirs(NAV_TEMPLATE_DIR, exist_ok=True)
+                crop_img.save(os.path.join(NAV_TEMPLATE_DIR, fname))
+                cx_fb = (gx0 + gx1) // 2
+                cy_fb = (gy0 + gy1) // 2
+                steps_list.append(
+                    {
+                        "type": "template",
+                        "name": step_name.strip(),
+                        "template": fname,
+                        "x": int(cx_fb),
+                        "y": int(cy_fb),
+                        "delay": round(float(delay_s or 1.5), 2),
+                        "thresh": 0.78,
+                        "wait_timeout": 8.0,
+                    }
+                )
+                self._reload_nav_steps_tree()
+                self._refresh_stage_catalog_ui()
+                self.save_config()
+                self.log(f"✅ 已向【{scope_desc}】添加识图导航步：{step_name} ({fname})")
+                win.destroy()
+                return
+            if val == "__moving_anchor__":
+                deck = self.get_cur_deck()
+                anchors = deck.setdefault("moving_anchors", [])
+                aname = simpledialog.askstring(
+                    "保存移动板块锚点",
+                    "请输入该移动板块名称（如：板块1、左竹筏、上轨道）：",
+                    initialvalue=f"板块{len(anchors) + 1}",
+                    parent=win,
+                )
+                if not aname or not aname.strip():
+                    return
+                aname = aname.strip()
+                aid = f"anc_{int(time.time()*1000)}"
+                fname = f"{aid}.png"
+                os.makedirs(NAV_TEMPLATE_DIR, exist_ok=True)
+                crop_img.save(os.path.join(NAV_TEMPLATE_DIR, fname))
+                anchors.append(
+                    {
+                        "id": aid,
+                        "name": aname,
+                        "template": fname,
+                        "base_x": int((gx0 + gx1) // 2),
+                        "base_y": int((gy0 + gy1) // 2),
+                        "corridor": None,
+                        "thresh": 0.72,
+                        "use_local_track": True,
+                    }
+                )
+                deck.setdefault("options", {})["moving_tiles_mode"] = True
+                self.var_moving_tiles.set(True)
+                self.var_bind_anchor.set(aname)
+                self._refresh_moving_anchors_ui()
+                self.click_pick_mode.set("add_place")
+                self.save_config()
+                self.log(
+                    f"🛸 已保存移动板块锚点【{aname}】(基准点 {(gx0+gx1)//2},{(gy0+gy1)//2})！"
+                    "现在直接点左侧板块上的格子加放卡点，就会自动跟随该板块移动！"
+                )
+                win.destroy()
+                return
+            if val == "__anchor_corridor__":
+                cur_anc = self._get_selected_moving_anchor()
+                if not cur_anc:
+                    messagebox.showwarning("提示", "请先在【🛸 移动板块追踪】的【绑定板块】下拉框中选中要设置轨道的板块！", parent=win)
+                    return
+                cur_anc["corridor"] = [int(gx0), int(gy0), int(gx1), int(gy1)]
+                self._refresh_moving_anchors_ui()
+                self.click_pick_mode.set("test_click")
+                self.save_config()
+                self.log(f"📐 已为【{cur_anc['name']}】设定活动轨道范围 ({gx0},{gy0})->({gx1},{gy1})，多块同款板块绝不互串！")
+                win.destroy()
+                return
             if val == "__preview_crop__":
                 if (gx1 - gx0) < 120 or (gy1 - gy0) < 120:
                     messagebox.showwarning("提示", "预览裁剪区太小，请框选完整的游戏画面区域！", parent=win)
@@ -4132,6 +5194,8 @@ class MeishiBotGUI:
     def _select_card_for_placing(self, card_name: str):
         self.var_selected_card.set(card_name)
         self.click_pick_mode.set("add_place")
+        if hasattr(self, "var_pick_mode_disp"):
+            self.var_pick_mode_disp.set(f"当前模式：🟢加放卡({card_name})")
         self._reload_quick_card_buttons()
         self._update_selected_card_hint()
         self.log(f"已选中卡片【{card_name}】，现在直接左键点击左侧实时游戏场地，即可把【{card_name}】放到那个位置！")
@@ -4234,7 +5298,12 @@ class MeishiBotGUI:
         if sel:
             idx = self.tree_cards.index(sel[0])
             cname = self.get_cur_deck()["cards"][idx]["name"]
-            self.notebook.select(1)
+            if hasattr(self, "tab_deck_cfg"):
+                self.notebook.select(self.tab_deck_cfg)
+            if hasattr(self, "sec_cards"):
+                self.sec_cards.set_expanded(False)
+            if hasattr(self, "sec_placements"):
+                self.sec_placements.set_expanded(True)
             self._select_card_for_placing(cname)
         else:
             messagebox.showinfo("提示", "请先在列表中选中一张卡片！")
@@ -4283,6 +5352,7 @@ class MeishiBotGUI:
         self.tree_place.delete(*self.tree_place.get_children())
         deck = self.get_cur_deck()
         placements = deck.get("placements", [])
+        anc_map = {a.get("id"): a.get("name", "板块") for a in (deck.get("moving_anchors") or [])}
         for idx0, p in enumerate(placements):
             i = idx0 + 1
             en = "✅" if p.get("enabled", True) else "⏸"
@@ -4299,8 +5369,15 @@ class MeishiBotGUI:
                 c_disp = f"{cname}→补:{auto_t}" if auto_t else f"{cname}({cost}🔥)"
             else:
                 c_disp = f"{cname}({cost}🔥)"
+            anc_id = p.get("anchor_id", "")
+            pos_disp = f"🛸{anc_map[anc_id]}" if anc_id in anc_map else f"({p['x']}, {p['y']})"
             ztag = "even" if (i % 2 == 0) else "odd"
-            self.tree_place.insert("", "end", values=(i, en, c_disp, f"({p['x']}, {p['y']})", p.get("delay", 1.2)), tags=(ztag,))
+            self.tree_place.insert("", "end", values=(i, en, c_disp, pos_disp, p.get("delay", 1.2)), tags=(ztag,))
+        if hasattr(self, "sec_placements"):
+            en_n = sum(1 for p in placements if p.get("enabled", True))
+            self.sec_placements.set_summary(f"共 {len(placements)} 步（启用 {en_n}）")
+        if hasattr(self, "sec_cards"):
+            self.sec_cards.set_summary(f"共 {len(deck.get('cards', []))} 张卡")
 
     def _set_place_repair_card(self):
         """为选中放卡步骤指定【三层补阵】时实际要补种的本体卡（专门用于百变/幻鸡等复制卡！）"""
@@ -4759,6 +5836,20 @@ class MeishiBotGUI:
         opts["verify_placed"] = bool(self.var_verify_placed.get())
         opts["loop_placements"] = bool(self.var_loop_place.get())
         opts["continue_resets_battle"] = bool(self.var_continue_resets.get())
+        if hasattr(self, "var_moving_tiles"):
+            opts["moving_tiles_mode"] = bool(self.var_moving_tiles.get())
+        self._refresh_moving_anchors_ui()
+        if hasattr(self, "sec_fire_opts"):
+            tags = []
+            if opts["verify_placed"]:
+                tags.append("验亮✓")
+            if opts["wait_for_fire"]:
+                tags.append("等火✓")
+            if opts["loop_placements"]:
+                tags.append("补阵✓")
+            if opts["auto_collect_fire"]:
+                tags.append("扫火✓")
+            self.sec_fire_opts.set_summary(" ".join(tags) if tags else "全部未开")
         self.save_config(silent=True)
 
     # ==================== 进图 & 收尾列表逻辑（均已按关卡方案彻底独立） ====================
@@ -4834,18 +5925,23 @@ class MeishiBotGUI:
         if not path:
             return
         self.config["ffbrowser_path"] = path
-        self.lbl_ff_path.config(text=f"浏览器: {os.path.basename(path)}")
+        if self._widget_alive(getattr(self, "lbl_ff_path", None)):
+            self.lbl_ff_path.config(text=f"浏览器: {os.path.basename(path)}")
         self.save_config()
         self.log(f"✅ 已设置浏览器路径: {path}")
 
     def _save_login_url(self):
-        url = self.ent_login_url.get().strip() or DEFAULT_LOGIN_URL
+        url = (self.var_login_url.get() if hasattr(self, "var_login_url") else "").strip() or DEFAULT_LOGIN_URL
+        self.var_login_url.set(url)
         self.config["login_url"] = url
         self.save_config()
         self.log(f"✅ 已保存登录网址: {url}")
 
     def _save_auto_login_flag(self):
         self.config["auto_login_on_bot"] = bool(self.var_auto_login_bot.get())
+        if hasattr(self, "var_auto_reopen_disconnect"):
+            self.config["auto_reopen_on_disconnect"] = bool(self.var_auto_reopen_disconnect.get())
+        self._refresh_login_pts_label()
         self.save_config(silent=True)
 
     def _refresh_login_pts_label(self):
@@ -4859,7 +5955,11 @@ class MeishiBotGUI:
         s = f"({pts['submit_xy'][0]},{pts['submit_xy'][1]})" if pts.get("submit_xy") else "未设"
         ac = len(pts.get("after_clicks") or [])
         tpl_ok = "已录" if os.path.exists(os.path.join(TEMPLATE_DIR, "stage_login.png")) else "未录"
-        self.lbl_login_pts.config(text=f"弹:{o}|切:{tb}|账:{u}|密:{p}|登:{s}|服:{ac}|模:{tpl_ok}")
+        disc_on = "✓" if self.config.get("auto_reopen_on_disconnect", True) else "关"
+        self.lbl_login_pts.config(text=f"弹:{o}|切:{tb}|账:{u}|密:{p}|登:{s}|服:{ac}|模:{tpl_ok}|掉线重开:{disc_on}")
+        if hasattr(self, "sec_login_pts"):
+            done_cnt = sum(1 for k in ("user_xy", "pass_xy", "submit_xy") if pts.get(k))
+            self.sec_login_pts.set_summary(f"掉线重开:{disc_on} | 点位:{done_cnt}/3")
 
     def _clear_login_after_clicks(self):
         pts = self._get_login_points()
@@ -5057,6 +6157,8 @@ class MeishiBotGUI:
             if switch_window:
                 self._switch_to_account_window(acc, warn_if_missing=False)
             self._sync_target_clears_ui()
+            self._refresh_stage_catalog_ui()
+            self._refresh_stage_plan_ui()
             self._refresh_run_buttons(refresh_tree=False)
             self.log(f"👤 已切换到账号【{acc.get('name', '')}】专属卡组库（当前方案：{nxt_deck}，共 {len(decks)} 套方案）")
         finally:
@@ -5319,18 +6421,21 @@ class MeishiBotGUI:
                 self._refresh_deck_ui()
             self.save_config()
 
-    def _launch_selected_account_browser(self):
-        acc, _ = self._get_selected_account()
+    def _launch_account_browser_process(self, acc: dict, auto_switch_ui: bool = True):
+        """启动指定账号的独立 FFBrowser 进程并自动最大化，返回 (ok, proc_or_errmsg)"""
         if not acc:
-            messagebox.showinfo("提示", "请先点【➕加账号】添加一个 7k7k 账号！")
-            return
+            return False, "未指定账号"
         exe = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
         if not exe:
-            messagebox.showwarning("提示", "未找到 FFBrowser.exe，请先点【📂选浏览器】选择完整版 Flash 浏览器程序！")
-            return
+            return False, "未找到 FFBrowser.exe，请先点【📂选浏览器】选择完整版 Flash 浏览器程序！"
         self.config["ffbrowser_path"] = exe
-        self.lbl_ff_path.config(text=f"浏览器: {os.path.basename(exe)}")
-        url = (self.ent_login_url.get().strip() if hasattr(self, "ent_login_url") else "") or self.config.get("login_url") or DEFAULT_LOGIN_URL
+        if self._widget_alive(getattr(self, "lbl_ff_path", None)):
+            self.root.after(0, lambda e=exe: self.lbl_ff_path.config(text=f"浏览器: {os.path.basename(e)}") if self._widget_alive(getattr(self, "lbl_ff_path", None)) else None)
+        url = (
+            (self.var_login_url.get().strip() if hasattr(self, "var_login_url") else "")
+            or self.config.get("login_url")
+            or DEFAULT_LOGIN_URL
+        )
         self.config["login_url"] = url
         prof_dir = os.path.join(FF_PROFILE_ROOT, _safe_profile_dirname(acc.get("profile_dir") or acc.get("id") or "acc_1"))
         os.makedirs(prof_dir, exist_ok=True)
@@ -5370,9 +6475,8 @@ class MeishiBotGUI:
             proc = subprocess.Popen(cmd)
             self.log(f"🚀 已启动账号【{acc['name']}】的独立 FFBrowser（目录: ff_profiles/{os.path.basename(prof_dir)}，已屏蔽默认浏览器提示条 + 自动最大化）！")
 
-            # 若 FFBrowser 忽略 --start-maximized，2秒后用 Win32 强制最大化确保窗口尺寸 100% 统一
             def _ensure_max(pid_target=proc.pid):
-                for _ in range(12):
+                for _ in range(14):
                     time.sleep(0.4)
                     found_h = []
                     WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
@@ -5388,13 +6492,242 @@ class MeishiBotGUI:
                     user32.EnumWindows(WNDENUMPROC(_cb), 0)
                     if found_h:
                         user32.ShowWindow(found_h[0], SW_MAXIMIZE)
-                        time.sleep(0.5)
-                        self.root.after(0, lambda a=acc: self._switch_to_account_window(a, warn_if_missing=False))
+                        if auto_switch_ui:
+                            time.sleep(0.5)
+                            self.root.after(0, lambda a=acc: self._switch_to_account_window(a, warn_if_missing=False))
                         return
 
             threading.Thread(target=_ensure_max, daemon=True).start()
+            return True, proc
         except Exception as e:
-            messagebox.showerror("启动失败", f"无法启动浏览器:\n{e}")
+            return False, str(e)
+
+    def _launch_selected_account_browser(self):
+        acc, _ = self._get_selected_account()
+        if not acc:
+            messagebox.showinfo("提示", "请先点【➕加账号】添加一个 7k7k 账号！")
+            return
+        ok, res = self._launch_account_browser_process(acc, auto_switch_ui=True)
+        if not ok:
+            messagebox.showwarning("启动失败", str(res))
+
+    def _close_account_browser(self, acc: dict = None, hwnd: int = 0) -> bool:
+        """精准关闭指定账号对应的 FFBrowser 浏览器窗口与进程（严禁波及其他同时运行的账号！）"""
+        WM_CLOSE = 0x0010
+        root_h = 0
+        root_pid = 0
+        if hwnd and user32.IsWindow(hwnd):
+            root_h = user32.GetAncestor(hwnd, 2) or hwnd
+            p = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(root_h, ctypes.byref(p))
+            root_pid = int(p.value or 0)
+            try:
+                user32.PostMessageW(root_h, WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+
+        # 等待最多 2.2 秒让浏览器优雅退出并释放缓存锁
+        deadline = time.time() + 2.2
+        while root_h and user32.IsWindow(root_h) and time.time() < deadline:
+            time.sleep(0.2)
+
+        # 按该账号独立配置目录名精确清理残留子进程（绝不误杀其他账号的 FFBrowser！）
+        prof_marker = ""
+        if isinstance(acc, dict):
+            prof_name = _safe_profile_dirname(acc.get("profile_dir") or acc.get("id") or "")
+            if prof_name:
+                prof_marker = os.path.normpath(os.path.join(FF_PROFILE_ROOT, prof_name)).lower()
+
+        killed = 0
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                pname = (proc.info.get("name") or "").lower()
+                if pname not in ("ffbrowser.exe", "fcbrowser.exe"):
+                    continue
+                matched = False
+                if prof_marker:
+                    cmd_str = " ".join(proc.info.get("cmdline") or []).lower()
+                    if prof_marker in os.path.normpath(cmd_str) or prof_marker.replace("\\", "/") in cmd_str.replace("\\", "/"):
+                        matched = True
+                elif root_pid and int(proc.info.get("pid") or 0) == root_pid:
+                    matched = True
+                if matched:
+                    proc.terminate()
+                    killed += 1
+            except Exception:
+                pass
+        if killed > 0:
+            time.sleep(1.0)
+        return True
+
+    def _detect_disconnect_popup(self, screen: Image.Image, cur_deck_name: str = "", allow_ocr: bool = True):
+        """
+        双引擎掉线检测（覆盖【账号在其他地点登录】【与服务器断开连接】等一切掉线弹窗）：
+        1. 若录有 stage_disconnect.png，先用 ~5ms 模板秒检；
+        2. allow_ocr=True 时，对屏幕中央弹窗区域 (28%~72% x 24%~74%) 做 Windows 原生离线中文 OCR 关键词匹配。
+        返回: (is_disconnected: bool, reason: str)
+        """
+        if screen is None:
+            return False, ""
+        # 1) 模板秒检（可选增强）
+        tpl_disc = self._resolve_template("stage_disconnect.png", cur_deck_name)
+        if os.path.exists(tpl_disc):
+            ok_t, _, _, sc_t = match_template_numpy(screen, tpl_disc, 0.78)
+            if ok_t:
+                return True, f"命中掉线模板(匹配度={sc_t:.2f})"
+        if not allow_ocr:
+            return False, ""
+        # 2) 屏幕中央区域离线中文 OCR（无需任何配置，天然识别“账号在其他地点登录”“与服务器断开连接”等提示）
+        w, h = screen.size
+        if w < 400 or h < 300:
+            return False, ""
+        crop = screen.crop((int(w * 0.28), int(h * 0.24), int(w * 0.72), int(h * 0.74)))
+        txt_raw = ocr_read_text_winrt(crop, timeout=5.0)
+        if not txt_raw:
+            return False, ""
+        clean_txt = re.sub(r"\s+", "", txt_raw)
+        for kw in DISCONNECT_KEYWORDS:
+            if kw in clean_txt:
+                return True, f"屏幕中央检测到「{kw}」"
+        return False, ""
+
+    def _exec_disconnect_reopen_and_relogin(self, acc: dict = None, old_hwnd: int = 0, token=None, ctx=None, reason: str = "") -> int:
+        """
+        掉线自愈全流程（官方修复刷新后唯一最优解）：
+        关闭该账号网页窗口 → 重启独立 FFBrowser → 自动登录进服 → 关系统提示 → 若配有关卡计划则自动导航回关卡房间继续刷！
+        返回新绑定的渲染层 HWND（失败返回 0）。
+        """
+        if acc is None:
+            if ctx and isinstance(ctx.get("acc"), dict):
+                acc = ctx["acc"]
+            else:
+                acc, _ = self._get_selected_account()
+        if not acc:
+            self.log("⚠ 检测到掉线，但当前未绑定任何账号，无法自动关闭网页并重新登录！")
+            return 0
+        acc_id = acc.get("id") or acc.get("name", "")
+        acc_name = acc.get("name", "当前账号")
+        pfx = self._ctx_prefix(ctx)
+        now_t = time.time()
+        last_t = self._account_last_reopen_ts.get(acc_id, 0.0)
+        if now_t - last_t < 45.0:
+            self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 45 秒，暂缓重复重启。")
+            return old_hwnd
+        self._account_last_reopen_ts[acc_id] = now_t
+
+        self.log(f"{pfx}🔌 检测到掉线（{reason or '连接断开'}）！正在关闭【{acc_name}】网页并重新打开自动登录...")
+        # 1. 仅关闭当前账号浏览器，绝不干扰其他多开号
+        self._close_account_browser(acc=acc, hwnd=old_hwnd)
+        if not self._is_active(token):
+            return 0
+        self._sleep_interruptible(1.2, token)
+        if not self._is_active(token):
+            return 0
+
+        # 2. 重新启动该账号独立 FFBrowser
+        ok_launch, res_launch = self._launch_account_browser_process(acc, auto_switch_ui=False)
+        if not ok_launch:
+            self.log(f"{pfx}⚠ 掉线重启浏览器失败：{res_launch}")
+            return 0
+
+        # 3. 等待新浏览器渲染层 HWND 出现并确保最大化
+        new_hwnd = 0
+        wait_dl = time.time() + 25.0
+        while self._is_active(token) and time.time() < wait_dl:
+            cand_h = self._find_hwnd_for_account(acc)
+            if cand_h and user32.IsWindow(cand_h):
+                new_hwnd = cand_h
+                root_h = user32.GetAncestor(new_hwnd, 2) or new_hwnd
+                user32.ShowWindow(root_h, SW_MAXIMIZE)
+                break
+            self._sleep_interruptible(0.5, token)
+        if not new_hwnd or not self._is_active(token):
+            self.log(f"{pfx}⚠ 重启浏览器后未检测到渲染窗口，请检查网络或浏览器路径。")
+            return 0
+
+        # 绑定新 HWND 到 ctx 与运行表
+        if ctx is not None:
+            ctx["hwnd"] = new_hwnd
+            with self._runs_lock:
+                rinfo = self._active_runs.get(ctx.get("run_key", ""))
+                if rinfo and (token is None or rinfo.get("token") == token):
+                    rinfo["hwnd"] = new_hwnd
+        if acc_id == self.config.get("active_account_id", ""):
+            self.hwnd = new_hwnd
+        self.log(f"{pfx}🌐 已重启【{acc_name}】浏览器 (HWND:{new_hwnd})，等待页面加载后自动登录...")
+        self._sleep_interruptible(5.5, token)
+        if not self._is_active(token):
+            return new_hwnd
+
+        # 4. 自动填入账密登录 + 执行进服点击
+        new_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
+        self._exec_auto_login(acc=acc, token=token, target_hwnd=new_hwnd)
+        if not self._is_active(token):
+            return new_hwnd
+
+        # 5. 等待进游戏主界面并追踪登录后的新渲染层 HWND
+        self._sleep_interruptible(6.5, token)
+        if not self._is_active(token):
+            return new_hwnd
+        final_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
+        if ctx is not None:
+            ctx["hwnd"] = final_hwnd
+            with self._runs_lock:
+                rinfo = self._active_runs.get(ctx.get("run_key", ""))
+                if rinfo and (token is None or rinfo.get("token") == token):
+                    rinfo["hwnd"] = final_hwnd
+        if acc_id == self.config.get("active_account_id", ""):
+            self.hwnd = final_hwnd
+
+        # 6. 自动关掉进游戏后弹出的【系统提示 / 防沉迷】确定弹窗
+        cap = self._ctx_cap(ctx)
+        scr_home = cap.capture_full(final_hwnd)
+        if scr_home is not None:
+            sw, sh = scr_home.size
+            mid_txt = re.sub(r"\s+", "", ocr_read_text_winrt(scr_home.crop((int(sw * 0.34), int(sh * 0.25), int(sw * 0.66), int(sh * 0.65))), timeout=4.0))
+            if any(k in mid_txt for k in ("系统提示", "抵制不良", "合理安排时间", "健康生活")):
+                bg_click(final_hwnd, int(round(1182 * sw / 2560.0)), int(round(740 * sh / 1366.0)))
+                self.log(f"{pfx}✅ 已自动关闭进游戏【系统提示】弹窗！")
+                self._sleep_interruptible(1.2, token)
+
+        # 7. 若配置了当前关卡计划或预设关卡，掉线重登后直接自动找关进房无缝续刷！
+        if self._is_active(token):
+            p_owner, _ = self._get_plan_owner_for_ctx(ctx)
+            _, p_item, tgt_stage, _, _ = self._get_active_plan_entry(p_owner)
+            if tgt_stage is None and p_owner and not p_owner.get("stage_plan_enabled", False):
+                tgt_stage = self._get_stage_by_id(p_owner.get("selected_stage_id", ""))
+            if tgt_stage is None and ctx and ctx.get("is_team") and ctx.get("role") == "member":
+                with self._team_lock:
+                    tgt_stage = getattr(self, "_team_stage_target", None)
+                    p_item = getattr(self, "_team_stage_plan_item", None)
+            if tgt_stage is not None:
+                role = ctx.get("role", "solo") if ctx else "solo"
+                self._apply_stage_deck_for_ctx(ctx, tgt_stage, p_item)
+                self.log(f"{pfx}🧭 掉线重登成功！正在自动返回关卡【[{tgt_stage.get('category', '')}] {tgt_stage.get('name', '')}】继续刷关...")
+                self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx)
+                if ctx and ctx.get("is_team") and role == "host":
+                    rn_now = self._read_room_number_from_screen(ctx=ctx)
+                    with self._team_lock:
+                        self._team_room_number = rn_now
+                        self._team_host_room_ready = True
+                    if rn_now:
+                        self.log(f"{pfx}👑 房主掉线重开房间已就位（房号: {rn_now}）！")
+            else:
+                self.log(f"{pfx}✅ 账号【{acc_name}】掉线重登已完成！（提示：在【4.关卡计划】选好关卡后，掉线重登还能自动进房续刷）")
+        return final_hwnd
+
+    def _manual_reopen_selected_account(self):
+        acc, _ = self._get_selected_account()
+        if not acc:
+            messagebox.showinfo("提示", "请先在账号列表中选中一个账号！")
+            return
+        old_h = self._find_hwnd_for_account(acc) or self.hwnd
+        self._account_last_reopen_ts.pop(acc.get("id") or acc.get("name", ""), None)
+        threading.Thread(
+            target=self._exec_disconnect_reopen_and_relogin,
+            kwargs={"acc": acc, "old_hwnd": old_h, "token": None, "ctx": None, "reason": "手动测试重开重登"},
+            daemon=True,
+        ).start()
 
     def _find_hwnd_for_account(self, acc: dict) -> int:
         """精准查找指定账号(按独立目录名)当前可见的最优渲染层 HWND，不修改全局 self.hwnd"""
@@ -5553,6 +6886,1155 @@ class MeishiBotGUI:
                 tag = "❌"
             status.append(f"{title}:{tag}")
         self.lbl_templates.config(text=" | ".join(status))
+        if hasattr(self, "sec_tpls"):
+            ok_cnt = sum(1 for s in status if "❌" not in s)
+            self.sec_tpls.set_summary(f"已就绪 {ok_cnt}/{len(status)}")
+
+    # ==================== 关卡分类库 & 预设刷关计划队列（单刷 + 组队自动找关/换关） ====================
+    def _get_stage_catalog(self) -> dict:
+        cat = self.config.get("stage_catalog")
+        if not isinstance(cat, dict):
+            cat = _default_stage_catalog()
+            self.config["stage_catalog"] = cat
+            return cat
+        cat.setdefault("exit_room_steps", [])
+        cat.setdefault("team_join_steps", [])
+        if not isinstance(cat.get("categories"), dict) or not cat["categories"]:
+            cat["categories"] = _default_stage_catalog()["categories"]
+        cat.setdefault("stages", [])
+        # 兼容老配置首次升级：若关卡库为空，自动导入内置实测全关卡（不覆盖用户后续修改）
+        if not cat["stages"] and not cat.get("_builtin_seeded"):
+            self._merge_builtin_stages_into(cat)
+            cat["_builtin_seeded"] = True
+        return cat
+
+    def _merge_builtin_stages_into(self, cat: dict) -> int:
+        """将内置实测关卡库增量合并进现有 stage_catalog，不覆盖用户已自定义的步骤"""
+        builtin = _default_stage_catalog()
+        if not cat.get("exit_room_steps"):
+            cat["exit_room_steps"] = copy.deepcopy(builtin["exit_room_steps"])
+        for cname, cdata in builtin["categories"].items():
+            if cname not in cat["categories"]:
+                cat["categories"][cname] = copy.deepcopy(cdata)
+            elif not cat["categories"][cname].get("enter_steps"):
+                cat["categories"][cname]["enter_steps"] = copy.deepcopy(cdata["enter_steps"])
+        exist_ids = {st.get("id") for st in cat.get("stages") or []}
+        exist_pairs = {(st.get("category"), st.get("name")) for st in cat.get("stages") or []}
+        added = 0
+        for st in builtin["stages"]:
+            if st["id"] not in exist_ids and (st["category"], st["name"]) not in exist_pairs:
+                cat["stages"].append(copy.deepcopy(st))
+                added += 1
+        return added
+
+    def _import_builtin_stage_catalog(self):
+        cat = self._get_stage_catalog()
+        added = self._merge_builtin_stages_into(cat)
+        cat["_builtin_seeded"] = True
+        self._refresh_stage_catalog_ui()
+        self.save_config()
+        if added > 0:
+            self.log(f"✅ 已补充导入 {added} 个内置实测关卡与全岛路线（现有自定义关卡与路线完整保留）！")
+        else:
+            self.log("✅ 所有内置实测关卡均已在关卡库中，无需重复导入。")
+
+    def _get_stage_by_id(self, stage_id: str):
+        if not stage_id:
+            return None
+        for st in self._get_stage_catalog().get("stages", []):
+            if st.get("id") == stage_id:
+                return st
+        return None
+
+    def _get_stage_by_name(self, stage_name: str, category: str = ""):
+        sn = (stage_name or "").strip()
+        if not sn:
+            return None
+        for st in self._get_stage_catalog().get("stages", []):
+            if st.get("name") == sn and (not category or st.get("category") == category):
+                return st
+        for st in self._get_stage_catalog().get("stages", []):
+            if st.get("name") == sn:
+                return st
+        return None
+
+    def _get_plan_owner(self, acc=None) -> dict:
+        if isinstance(acc, dict):
+            owner = acc
+        else:
+            _, owner, _ = self._get_active_decks_store()
+        owner.setdefault("stage_plan_enabled", False)
+        owner.setdefault("selected_stage_id", "")
+        plans = owner.get("stage_plans")
+        if not isinstance(plans, dict) or not plans:
+            legacy = owner.get("stage_plan") if isinstance(owner.get("stage_plan"), list) else []
+            plans = {"默认计划": legacy}
+            owner["stage_plans"] = plans
+        act = owner.get("active_stage_plan")
+        if not act or act not in plans:
+            act = next(iter(plans.keys()))
+            owner["active_stage_plan"] = act
+        # 始终保持 owner["stage_plan"] 指向当前激活计划列表，100% 兼容既有逻辑
+        if not isinstance(plans[act], list):
+            plans[act] = []
+        owner["stage_plan"] = plans[act]
+        return owner
+
+    def _open_stage_plan_tab(self):
+        if hasattr(self, "tab_stage_plan"):
+            self.notebook.select(self.tab_stage_plan)
+
+    def _get_selected_stage_entry(self):
+        if not hasattr(self, "tree_stages"):
+            return None
+        sel = self.tree_stages.selection()
+        if not sel:
+            return None
+        sid = str(sel[0])
+        return self._get_stage_by_id(sid)
+
+    def _stage_nav_summary(self, st: dict) -> str:
+        cat_obj = self._get_stage_catalog()["categories"].get(st.get("category", ""), {})
+        c_n = len(cat_obj.get("enter_steps") or [])
+        s_n = len(st.get("enter_steps") or [])
+        h_n = len(st.get("team_host_steps") or [])
+        m_n = len(st.get("team_member_steps") or [])
+        ocr_kw = (st.get("ocr_keyword") or "").strip()
+        parts = []
+        if c_n:
+            parts.append(f"岛{c_n}步")
+        if s_n:
+            parts.append(f"关{s_n}步")
+        elif ocr_kw:
+            parts.append(f"字:{ocr_kw[:6]}")
+        if h_n:
+            parts.append(f"主{h_n}")
+        if m_n:
+            parts.append(f"队{m_n}")
+        return "+".join(parts) if parts else "未录路线"
+
+    def _refresh_stage_catalog_ui(self):
+        cat = self._get_stage_catalog()
+        cats = list(cat["categories"].keys())
+        stages = cat.get("stages") or []
+
+        if hasattr(self, "stage_cat_combo"):
+            vals = ["全部分类"] + cats
+            self.stage_cat_combo["values"] = vals
+            if self.var_stage_cat_filter.get() not in vals:
+                self.var_stage_cat_filter.set("全部分类")
+
+        if hasattr(self, "tree_stages"):
+            prev_sel = self.tree_stages.selection()
+            prev_sid = str(prev_sel[0]) if prev_sel else ""
+            self.tree_stages.delete(*self.tree_stages.get_children())
+            flt = self.var_stage_cat_filter.get()
+            idx_row = 0
+            for st in stages:
+                if flt != "全部分类" and st.get("category") != flt:
+                    continue
+                sid = st.get("id") or f"stg_{idx_row}"
+                st["id"] = sid
+                ztag = "even" if (idx_row % 2 == 1) else "odd"
+                self.tree_stages.insert(
+                    "",
+                    "end",
+                    iid=sid,
+                    values=(
+                        st.get("category", ""),
+                        st.get("name", ""),
+                        st.get("default_deck", "") or "(跟随当前)",
+                        self._stage_nav_summary(st),
+                    ),
+                    tags=(ztag,),
+                )
+                idx_row += 1
+            if prev_sid and self.tree_stages.exists(prev_sid):
+                self.tree_stages.selection_set(prev_sid)
+
+        if hasattr(self, "sec_stage_catalog"):
+            self.sec_stage_catalog.set_summary(f"{len(cats)} 分类 / {len(stages)} 关卡")
+
+        # 同步底部快捷【🗺关卡】下拉框（把关卡名直接融入预设刷关次数栏）
+        if hasattr(self, "quick_stage_combo"):
+            self._quick_stage_map = {"(当前房·不换关)": ""}
+            q_vals = ["(当前房·不换关)"]
+            for st in stages:
+                lbl = f"[{st.get('category', '未分类')}] {st.get('name', '')}"
+                if lbl in self._quick_stage_map:
+                    lbl = f"{lbl} ({st.get('id', '')[-4:]})"
+                self._quick_stage_map[lbl] = st.get("id", "")
+                q_vals.append(lbl)
+            self.quick_stage_combo["values"] = q_vals
+            owner = self._get_plan_owner()
+            sel_sid = owner.get("selected_stage_id", "")
+            matched_lbl = "(当前房·不换关)"
+            for lbl, sid in self._quick_stage_map.items():
+                if sid == sel_sid and sel_sid:
+                    matched_lbl = lbl
+                    break
+            self.var_quick_stage.set(matched_lbl)
+
+        self._reload_nav_steps_tree()
+
+    def _on_stage_cat_filter_change(self):
+        self._refresh_stage_catalog_ui()
+
+    def _on_quick_stage_select(self, _event=None):
+        lbl = self.var_quick_stage.get()
+        sid = getattr(self, "_quick_stage_map", {}).get(lbl, "")
+        owner = self._get_plan_owner()
+        owner["selected_stage_id"] = sid
+        st = self._get_stage_by_id(sid)
+        if st:
+            decks, _, _ = self._get_active_decks_store()
+            d_deck = (st.get("default_deck") or "").strip()
+            if d_deck and d_deck in decks and self.var_active_deck.get() != d_deck:
+                self.var_active_deck.set(d_deck)
+                self._refresh_deck_ui()
+                self.log(f"🗺 已选择预设关卡【[{st.get('category')}] {st.get('name')}】，并自动切换卡组方案【{d_deck}】！")
+            else:
+                self.log(f"🗺 已选择预设关卡【[{st.get('category')}] {st.get('name')}】！")
+        else:
+            self.log("🗺 已切换为【当前房·不换关】模式。")
+        self.save_config(silent=True)
+
+    def _refresh_stage_plan_ui(self):
+        owner = self._get_plan_owner()
+        plans = owner.get("stage_plans") or {"默认计划": []}
+        act_name = owner.get("active_stage_plan") or next(iter(plans.keys()))
+        plan = owner.get("stage_plan") or []
+        enabled = bool(owner.get("stage_plan_enabled", False))
+        self.var_stage_plan_enabled.set(enabled)
+        self.var_team_follow_plan.set(bool(self.config.get("team_follow_host_plan", True)))
+
+        if hasattr(self, "plan_name_combo"):
+            pnames = list(plans.keys())
+            self.plan_name_combo["values"] = pnames
+            self.var_active_plan_name.set(act_name if act_name in pnames else pnames[0])
+
+        if hasattr(self, "tree_stage_plan"):
+            prev_sel = self.tree_stage_plan.selection()
+            prev_idx = self.tree_stage_plan.index(prev_sel[0]) if prev_sel else -1
+            self.tree_stage_plan.delete(*self.tree_stage_plan.get_children())
+            active_cnt = 0
+            done_cnt = 0
+            for i, item in enumerate(plan):
+                en = bool(item.get("enabled", True))
+                tgt = max(0, int(item.get("target", 0) or 0))
+                done = max(0, int(item.get("done", 0) or 0))
+                if en:
+                    active_cnt += 1
+                    if tgt > 0 and done >= tgt:
+                        done_cnt += 1
+                cat_n = item.get("category", "")
+                st_n = item.get("stage_name", "")
+                disp_st = f"[{cat_n}] {st_n}" if cat_n else st_n
+                prog = f"{done}/{tgt}" if tgt > 0 else f"{done}/∞"
+                if not en:
+                    state_txt = "⏸禁用"
+                elif tgt > 0 and done >= tgt:
+                    state_txt = "✅完成"
+                else:
+                    state_txt = "▶待刷"
+                ztag = "even" if (i % 2 == 1) else "odd"
+                self.tree_stage_plan.insert(
+                    "",
+                    "end",
+                    values=(
+                        i + 1,
+                        disp_st,
+                        item.get("deck", "") or "(默认)",
+                        item.get("member_deck", "") or "(跟随)",
+                        prog,
+                        state_txt,
+                    ),
+                    tags=(ztag,),
+                )
+            items = self.tree_stage_plan.get_children()
+            if 0 <= prev_idx < len(items):
+                self.tree_stage_plan.selection_set(items[prev_idx])
+            if hasattr(self, "sec_stage_plan"):
+                if enabled and active_cnt > 0:
+                    self.sec_stage_plan.set_summary(f"✅【{act_name}】完成 {done_cnt}/{active_cnt} 关")
+                elif active_cnt > 0:
+                    self.sec_stage_plan.set_summary(f"【{act_name}】已配 {active_cnt} 关(未启用)")
+                else:
+                    self.sec_stage_plan.set_summary(f"【{act_name}】为空（点下方➕加关卡）")
+
+    def _on_plan_name_select(self):
+        owner = self._get_plan_owner()
+        sel = self.var_active_plan_name.get().strip()
+        plans = owner.get("stage_plans") or {}
+        if sel in plans:
+            owner["active_stage_plan"] = sel
+            owner["stage_plan"] = plans[sel]
+            self._refresh_stage_plan_ui()
+            self._refresh_clear_count_ui()
+            self.save_config(silent=True)
+            self.log(f"📋 已切换刷关计划为：【{sel}】({len(plans[sel])} 关)")
+
+    def _create_named_stage_plan(self):
+        owner = self._get_plan_owner()
+        plans = owner.get("stage_plans") or {}
+        name = simpledialog.askstring("新建刷关计划", "请输入新计划名称（如：日常双人、周末刷深渊、活动全清）：")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        if name in plans:
+            messagebox.showinfo("提示", f"计划【{name}】已存在！")
+            return
+        plans[name] = []
+        owner["active_stage_plan"] = name
+        owner["stage_plan"] = plans[name]
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config()
+        self.log(f"✅ 已新建刷关计划：【{name}】")
+
+    def _rename_named_stage_plan(self):
+        owner = self._get_plan_owner()
+        plans = owner.get("stage_plans") or {}
+        cur = owner.get("active_stage_plan", "")
+        if not cur or cur not in plans:
+            return
+        new_name = simpledialog.askstring("计划改名", f"将刷关计划【{cur}】改名为：", initialvalue=cur)
+        if not new_name or not new_name.strip() or new_name.strip() == cur:
+            return
+        new_name = new_name.strip()
+        if new_name in plans:
+            messagebox.showwarning("提示", f"计划【{new_name}】已存在！")
+            return
+        plans[new_name] = plans.pop(cur)
+        owner["active_stage_plan"] = new_name
+        owner["stage_plan"] = plans[new_name]
+        self._refresh_stage_plan_ui()
+        self.save_config()
+        self.log(f"✅ 已将刷关计划【{cur}】改名为【{new_name}】")
+
+    def _delete_named_stage_plan(self):
+        owner = self._get_plan_owner()
+        plans = owner.get("stage_plans") or {}
+        cur = owner.get("active_stage_plan", "")
+        if len(plans) <= 1:
+            messagebox.showwarning("提示", "至少保留 1 套刷关计划！")
+            return
+        if not messagebox.askyesno("确认删除", f"确定删除刷关计划【{cur}】吗？"):
+            return
+        plans.pop(cur, None)
+        nxt = next(iter(plans.keys()))
+        owner["active_stage_plan"] = nxt
+        owner["stage_plan"] = plans[nxt]
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config()
+        self.log(f"🗑 已删除刷关计划【{cur}】，已切回【{nxt}】")
+
+    def _on_toggle_stage_plan_enabled(self):
+        owner = self._get_plan_owner()
+        owner["stage_plan_enabled"] = bool(self.var_stage_plan_enabled.get())
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config(silent=True)
+
+    def _on_toggle_team_follow_plan(self):
+        self.config["team_follow_host_plan"] = bool(self.var_team_follow_plan.get())
+        self.save_config(silent=True)
+
+    def _add_stage_category(self):
+        name = simpledialog.askstring("新建关卡分类", "请输入分类/岛屿名称（如：火山岛、浮空岛、海底世界、深渊）：")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        cat = self._get_stage_catalog()
+        if name in cat["categories"]:
+            messagebox.showinfo("提示", f"分类【{name}】已存在！")
+            return
+        cat["categories"][name] = {"enter_steps": []}
+        self.var_stage_cat_filter.set(name)
+        self._refresh_stage_catalog_ui()
+        self.save_config()
+        self.log(f"✅ 已新增关卡分类：【{name}】")
+
+    def _rename_stage_category(self):
+        cur_cat = self.var_stage_cat_filter.get()
+        if not cur_cat or cur_cat == "全部分类":
+            messagebox.showinfo("提示", "请先在左侧【分类】下拉框中选中要改名的具体分类！")
+            return
+        new_name = simpledialog.askstring("分类改名", f"将分类【{cur_cat}】改名为：", initialvalue=cur_cat)
+        if not new_name or not new_name.strip() or new_name.strip() == cur_cat:
+            return
+        new_name = new_name.strip()
+        cat = self._get_stage_catalog()
+        if new_name in cat["categories"]:
+            messagebox.showwarning("提示", f"分类【{new_name}】已存在！")
+            return
+        cat["categories"][new_name] = cat["categories"].pop(cur_cat)
+        for st in cat["stages"]:
+            if st.get("category") == cur_cat:
+                st["category"] = new_name
+        for owner in [self.config] + list(self.config.get("accounts") or []):
+            for p in owner.get("stage_plan") or []:
+                if p.get("category") == cur_cat:
+                    p["category"] = new_name
+        self.var_stage_cat_filter.set(new_name)
+        self._refresh_stage_catalog_ui()
+        self._refresh_stage_plan_ui()
+        self.save_config()
+        self.log(f"✅ 已将关卡分类【{cur_cat}】改名为【{new_name}】")
+
+    def _delete_stage_category(self):
+        cur_cat = self.var_stage_cat_filter.get()
+        if not cur_cat or cur_cat == "全部分类":
+            messagebox.showinfo("提示", "请先在【分类】下拉框中选中要删除的具体分类！")
+            return
+        cat = self._get_stage_catalog()
+        if len(cat["categories"]) <= 1:
+            messagebox.showwarning("提示", "至少保留 1 个关卡分类！")
+            return
+        cnt = sum(1 for st in cat["stages"] if st.get("category") == cur_cat)
+        if not messagebox.askyesno("确认删除分类", f"确定删除分类【{cur_cat}】及其下 {cnt} 个关卡吗？"):
+            return
+        cat["categories"].pop(cur_cat, None)
+        cat["stages"] = [st for st in cat["stages"] if st.get("category") != cur_cat]
+        self.var_stage_cat_filter.set("全部分类")
+        self._refresh_stage_catalog_ui()
+        self.save_config()
+        self.log(f"🗑 已删除关卡分类【{cur_cat}】")
+
+    def _ask_stage_dialog(self, title: str, init_st: dict = None):
+        cat = self._get_stage_catalog()
+        cats = list(cat["categories"].keys())
+        decks, _, _ = self._get_active_decks_store()
+        deck_names = ["(跟随当前)"] + list(decks.keys())
+        cur_flt = self.var_stage_cat_filter.get()
+        init_cat = (init_st.get("category") if init_st else (cur_flt if cur_flt in cats else cats[0]))
+        init_name = init_st.get("name", "") if init_st else ""
+        init_deck = (init_st.get("default_deck", "") if init_st else self.var_active_deck.get()) or "(跟随当前)"
+        if init_deck not in deck_names:
+            init_deck = "(跟随当前)"
+        init_ocr = init_st.get("ocr_keyword", "") if init_st else ""
+
+        res = []
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.resizable(False, False)
+        win.configure(bg=self._cur_theme()["card"])
+        apply_win11_titlebar(win, self._cur_theme())
+        body = ttk.Frame(win, padding=14)
+        body.pack(fill="both", expand=True)
+
+        v_cat = tk.StringVar(value=init_cat)
+        v_name = tk.StringVar(value=init_name)
+        v_deck = tk.StringVar(value=init_deck)
+        v_ocr = tk.StringVar(value=init_ocr)
+
+        for row_i, (lbl, widget_fn) in enumerate([
+            ("所属分类(岛屿):", lambda p: ttk.Combobox(p, textvariable=v_cat, values=cats, width=22, state="readonly")),
+            ("关卡名称:", lambda p: ttk.Entry(p, textvariable=v_name, width=24)),
+            ("默认使用卡组:", lambda p: ttk.Combobox(p, textvariable=v_deck, values=deck_names, width=22, state="readonly")),
+            ("自动识字关键词(可选):", lambda p: ttk.Entry(p, textvariable=v_ocr, width=24)),
+        ]):
+            ttk.Label(body, text=lbl).grid(row=row_i, column=0, sticky="e", padx=4, pady=5)
+            w = widget_fn(body)
+            w.grid(row=row_i, column=1, sticky="w", padx=4, pady=5)
+            if row_i == 1:
+                w.focus_set()
+
+        ttk.Label(
+            body,
+            text="💡 若不录坐标/图标，填好【自动识字关键词】(如界面上显示的关卡名)\n    进岛后将自动调用 Windows 离线中文 OCR 找到文字并点击！",
+            foreground=self._cur_theme()["muted"],
+            font=("Microsoft YaHei", 8),
+        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=4, pady=4)
+
+        def on_ok():
+            nm = v_name.get().strip()
+            if not nm:
+                messagebox.showwarning("提示", "请输入关卡名称！", parent=win)
+                return
+            dk = v_deck.get().strip()
+            res.append({
+                "category": v_cat.get().strip() or cats[0],
+                "name": nm,
+                "default_deck": "" if dk == "(跟随当前)" else dk,
+                "ocr_keyword": v_ocr.get().strip(),
+            })
+            win.destroy()
+
+        btn_f = ttk.Frame(body)
+        btn_f.grid(row=5, column=0, columnspan=2, pady=8)
+        ttk.Button(btn_f, text="确定保存", command=on_ok).pack(side="left", padx=6)
+        ttk.Button(btn_f, text="取消", command=win.destroy).pack(side="left", padx=6)
+        win.bind("<Return>", lambda _e: on_ok())
+        win.transient(self.root)
+        win.grab_set()
+        self.root.wait_window(win)
+        return res[0] if res else None
+
+    def _add_stage_entry(self):
+        info = self._ask_stage_dialog("新建关卡条目")
+        if not info:
+            return
+        cat = self._get_stage_catalog()
+        sid = f"stg_{int(time.time()*1000)}"
+        st = {
+            "id": sid,
+            "category": info["category"],
+            "name": info["name"],
+            "default_deck": info["default_deck"],
+            "ocr_keyword": info["ocr_keyword"],
+            "enter_steps": [],
+            "team_host_steps": [],
+            "team_member_steps": [],
+            "exit_steps": [],
+        }
+        cat["stages"].append(st)
+        self._refresh_stage_catalog_ui()
+        if hasattr(self, "tree_stages") and self.tree_stages.exists(sid):
+            self.tree_stages.selection_set(sid)
+            self.tree_stages.see(sid)
+        self.save_config()
+        self.log(f"✅ 已新增关卡：【[{st['category']}] {st['name']}】")
+
+    def _edit_stage_entry(self):
+        st = self._get_selected_stage_entry()
+        if not st:
+            messagebox.showinfo("提示", "请先在【关卡库】中选中一个关卡！")
+            return
+        info = self._ask_stage_dialog(f"编辑关卡 - {st.get('name', '')}", init_st=st)
+        if not info:
+            return
+        st["category"] = info["category"]
+        st["name"] = info["name"]
+        st["default_deck"] = info["default_deck"]
+        st["ocr_keyword"] = info["ocr_keyword"]
+        # 同步更新计划中引用该关卡的名称与分类
+        for owner in [self.config] + list(self.config.get("accounts") or []):
+            for p in owner.get("stage_plan") or []:
+                if p.get("stage_id") == st.get("id"):
+                    p["category"] = st["category"]
+                    p["stage_name"] = st["name"]
+        self._refresh_stage_catalog_ui()
+        self._refresh_stage_plan_ui()
+        self.save_config()
+        self.log(f"✅ 已更新关卡：【[{st['category']}] {st['name']}】")
+
+    def _delete_stage_entry(self):
+        st = self._get_selected_stage_entry()
+        if not st:
+            messagebox.showinfo("提示", "请先选中要删除的关卡！")
+            return
+        if not messagebox.askyesno("确认删除", f"确定删除关卡【[{st.get('category')}] {st.get('name')}】吗？"):
+            return
+        cat = self._get_stage_catalog()
+        cat["stages"] = [x for x in cat["stages"] if x.get("id") != st.get("id")]
+        self._refresh_stage_catalog_ui()
+        self.save_config()
+        self.log(f"🗑 已删除关卡：【{st.get('name')}】")
+
+    def _ask_plan_item_dialog(self, title: str, init_item: dict = None):
+        cat = self._get_stage_catalog()
+        stages = cat.get("stages") or []
+        if not stages:
+            messagebox.showinfo("提示", "关卡库里还没有关卡，请先在下方【📂 关卡库】点击【➕加关卡】添加关卡！")
+            return None
+        decks, _, _ = self._get_active_decks_store()
+        deck_names = ["(使用关卡默认/当前)"] + list(decks.keys())
+        # 汇总所有账号可用卡组供队员卡组选择
+        all_member_decks = ["(跟随队员默认/当前)"]
+        for acc in self.config.get("accounts") or []:
+            for dn in (acc.get("decks") or {}).keys():
+                if dn not in all_member_decks:
+                    all_member_decks.append(dn)
+
+        cats = ["全部分类"] + list(cat["categories"].keys())
+        res = []
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.resizable(False, False)
+        win.configure(bg=self._cur_theme()["card"])
+        apply_win11_titlebar(win, self._cur_theme())
+        body = ttk.Frame(win, padding=14)
+        body.pack(fill="both", expand=True)
+
+        init_cat = (init_item.get("category") if init_item else "全部分类")
+        if init_cat not in cats:
+            init_cat = "全部分类"
+        v_cat = tk.StringVar(value=init_cat)
+        v_stage = tk.StringVar(value="")
+        v_deck = tk.StringVar(value=(init_item.get("deck") if init_item else "") or "(使用关卡默认/当前)")
+        v_mdeck = tk.StringVar(value=(init_item.get("member_deck") if init_item else "") or "(跟随队员默认/当前)")
+        v_tgt = tk.StringVar(value=str(int(init_item.get("target", 10) if init_item else 10)))
+
+        ttk.Label(body, text="按分类筛选:").grid(row=0, column=0, sticky="e", padx=4, pady=4)
+        cb_cat = ttk.Combobox(body, textvariable=v_cat, values=cats, width=22, state="readonly")
+        cb_cat.grid(row=0, column=1, sticky="w", padx=4, pady=4)
+
+        ttk.Label(body, text="选择关卡:").grid(row=1, column=0, sticky="e", padx=4, pady=4)
+        cb_st = ttk.Combobox(body, textvariable=v_stage, width=22, state="readonly")
+        cb_st.grid(row=1, column=1, sticky="w", padx=4, pady=4)
+
+        stage_label_map = {}
+
+        def _fill_stages(_e=None):
+            flt = v_cat.get()
+            stage_label_map.clear()
+            vals = []
+            for st in stages:
+                if flt != "全部分类" and st.get("category") != flt:
+                    continue
+                lbl = f"[{st.get('category')}] {st.get('name')}"
+                stage_label_map[lbl] = st
+                vals.append(lbl)
+            cb_st["values"] = vals
+            target_sid = init_item.get("stage_id", "") if init_item else ""
+            chosen = vals[0] if vals else ""
+            for lbl, st in stage_label_map.items():
+                if st.get("id") == target_sid:
+                    chosen = lbl
+                    break
+            v_stage.set(chosen)
+            if chosen and not init_item:
+                st0 = stage_label_map.get(chosen)
+                if st0 and st0.get("default_deck") in deck_names:
+                    v_deck.set(st0["default_deck"])
+
+        def _on_st_pick(_e=None):
+            st0 = stage_label_map.get(v_stage.get())
+            if st0 and st0.get("default_deck") in deck_names:
+                v_deck.set(st0["default_deck"])
+
+        cb_cat.bind("<<ComboboxSelected>>", _fill_stages)
+        cb_st.bind("<<ComboboxSelected>>", _on_st_pick)
+        _fill_stages()
+
+        ttk.Label(body, text="使用卡组(单刷/房主):").grid(row=2, column=0, sticky="e", padx=4, pady=4)
+        ttk.Combobox(body, textvariable=v_deck, values=deck_names, width=22, state="readonly").grid(row=2, column=1, sticky="w", padx=4, pady=4)
+
+        ttk.Label(body, text="组队队员卡组(可选):").grid(row=3, column=0, sticky="e", padx=4, pady=4)
+        ttk.Combobox(body, textvariable=v_mdeck, values=all_member_decks, width=22, state="readonly").grid(row=3, column=1, sticky="w", padx=4, pady=4)
+
+        ttk.Label(body, text="预设刷关次数(0无限):").grid(row=4, column=0, sticky="e", padx=4, pady=4)
+        spn = ttk.Spinbox(body, from_=0, to=9999, textvariable=v_tgt, width=10)
+        spn.grid(row=4, column=1, sticky="w", padx=4, pady=4)
+
+        def on_ok():
+            st_obj = stage_label_map.get(v_stage.get())
+            if not st_obj:
+                messagebox.showwarning("提示", "请选择一个关卡！", parent=win)
+                return
+            try:
+                tgt_val = max(0, int(v_tgt.get().strip()))
+            except Exception:
+                messagebox.showwarning("提示", "预设次数必须为非负整数！", parent=win)
+                return
+            dk = v_deck.get().strip()
+            mdk = v_mdeck.get().strip()
+            res.append({
+                "stage_id": st_obj["id"],
+                "category": st_obj.get("category", ""),
+                "stage_name": st_obj.get("name", ""),
+                "deck": "" if dk == "(使用关卡默认/当前)" else dk,
+                "member_deck": "" if mdk == "(跟随队员默认/当前)" else mdk,
+                "target": tgt_val,
+                "done": int(init_item.get("done", 0)) if init_item else 0,
+                "enabled": bool(init_item.get("enabled", True)) if init_item else True,
+            })
+            win.destroy()
+
+        btn_f = ttk.Frame(body)
+        btn_f.grid(row=5, column=0, columnspan=2, pady=8)
+        ttk.Button(btn_f, text="确定保存", command=on_ok).pack(side="left", padx=6)
+        ttk.Button(btn_f, text="取消", command=win.destroy).pack(side="left", padx=6)
+        win.bind("<Return>", lambda _e: on_ok())
+        win.transient(self.root)
+        win.grab_set()
+        self.root.wait_window(win)
+        return res[0] if res else None
+
+    def _add_stage_plan_item(self):
+        item = self._ask_plan_item_dialog("添加关卡到预设刷关计划")
+        if not item:
+            return
+        owner = self._get_plan_owner()
+        owner["stage_plan"].append(item)
+        owner["stage_plan_enabled"] = True
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config()
+        self.log(f"✅ 已加入刷关计划：【[{item['category']}] {item['stage_name']}】目标 {item['target']} 次")
+
+    def _quick_add_selected_stage_to_plan(self):
+        st = self._get_selected_stage_entry()
+        if not st:
+            messagebox.showinfo("提示", "请先在【📂 关卡库】中选中一个关卡！")
+            return
+        init_item = {
+            "stage_id": st["id"],
+            "category": st.get("category", ""),
+            "stage_name": st.get("name", ""),
+            "deck": st.get("default_deck", ""),
+            "member_deck": "",
+            "target": 10,
+            "done": 0,
+            "enabled": True,
+        }
+        item = self._ask_plan_item_dialog(f"加入计划 - {st.get('name', '')}", init_item=init_item)
+        if not item:
+            return
+        owner = self._get_plan_owner()
+        owner["stage_plan"].append(item)
+        owner["stage_plan_enabled"] = True
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config()
+        self.log(f"✅ 已加入刷关计划：【[{item['category']}] {item['stage_name']}】目标 {item['target']} 次")
+
+    def _edit_stage_plan_item(self):
+        sel = self.tree_stage_plan.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先在【预设刷关计划队列】中选中一行！")
+            return
+        idx = self.tree_stage_plan.index(sel[0])
+        owner = self._get_plan_owner()
+        plan = owner.get("stage_plan") or []
+        if not (0 <= idx < len(plan)):
+            return
+        item = self._ask_plan_item_dialog("编辑刷关计划条目", init_item=plan[idx])
+        if not item:
+            return
+        plan[idx] = item
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config()
+
+    def _move_stage_plan_item(self, delta: int):
+        sel = self.tree_stage_plan.selection()
+        if not sel:
+            return
+        idx = self.tree_stage_plan.index(sel[0])
+        owner = self._get_plan_owner()
+        plan = owner.get("stage_plan") or []
+        nxt = idx + delta
+        if 0 <= idx < len(plan) and 0 <= nxt < len(plan):
+            plan[idx], plan[nxt] = plan[nxt], plan[idx]
+            self._refresh_stage_plan_ui()
+            items = self.tree_stage_plan.get_children()
+            if 0 <= nxt < len(items):
+                self.tree_stage_plan.selection_set(items[nxt])
+            self.save_config(silent=True)
+
+    def _toggle_stage_plan_item(self):
+        sel = self.tree_stage_plan.selection()
+        if not sel:
+            return
+        idx = self.tree_stage_plan.index(sel[0])
+        owner = self._get_plan_owner()
+        plan = owner.get("stage_plan") or []
+        if 0 <= idx < len(plan):
+            plan[idx]["enabled"] = not bool(plan[idx].get("enabled", True))
+            self._refresh_stage_plan_ui()
+            self.save_config(silent=True)
+
+    def _delete_stage_plan_item(self):
+        sel = self.tree_stage_plan.selection()
+        if not sel:
+            return
+        idx = self.tree_stage_plan.index(sel[0])
+        owner = self._get_plan_owner()
+        plan = owner.get("stage_plan") or []
+        if 0 <= idx < len(plan):
+            removed = plan.pop(idx)
+            self._refresh_stage_plan_ui()
+            self._refresh_clear_count_ui()
+            self.save_config()
+            self.log(f"🗑 已从刷关计划移除：【{removed.get('stage_name', '')}】")
+
+    def _reset_stage_plan_progress(self):
+        owner = self._get_plan_owner()
+        for item in owner.get("stage_plan") or []:
+            item["done"] = 0
+        self._refresh_stage_plan_ui()
+        self._refresh_clear_count_ui()
+        self.save_config(silent=True)
+        self.log("🔄 已重置当前账号所有计划关卡的已完成进度！")
+
+    def _open_nav_editor_for_selected(self):
+        if hasattr(self, "sec_stage_nav"):
+            self.sec_stage_nav.set_expanded(True)
+        self._reload_nav_steps_tree()
+
+    def _current_nav_scope_key(self) -> str:
+        if hasattr(self, "nav_scope_combo"):
+            idx = self.nav_scope_combo.current()
+            if 0 <= idx < len(self._nav_scope_labels):
+                return self._nav_scope_labels[idx][0]
+        return "stage_enter"
+
+    def _on_nav_scope_change(self):
+        self._reload_nav_steps_tree()
+
+    def _get_active_nav_steps_list(self):
+        cat = self._get_stage_catalog()
+        scope = self._current_nav_scope_key()
+        if scope == "global_exit":
+            return cat.setdefault("exit_room_steps", []), "全局退房回地图"
+        if scope == "global_member":
+            return cat.setdefault("team_join_steps", []), "全局队员跟随入房"
+        st = self._get_selected_stage_entry()
+        if scope == "cat_enter":
+            cname = st.get("category") if st else self.var_stage_cat_filter.get()
+            if not cname or cname == "全部分类":
+                cats = list(cat["categories"].keys())
+                cname = cats[0] if cats else ""
+            if cname and cname in cat["categories"]:
+                return cat["categories"][cname].setdefault("enter_steps", []), f"分类【{cname}】进岛路线"
+            return None, ""
+        if not st:
+            return None, ""
+        if scope == "stage_enter":
+            return st.setdefault("enter_steps", []), f"关卡【{st.get('name')}】进房路线"
+        if scope == "stage_host":
+            return st.setdefault("team_host_steps", []), f"关卡【{st.get('name')}】房主建房路线"
+        if scope == "stage_member":
+            return st.setdefault("team_member_steps", []), f"关卡【{st.get('name')}】队员入房路线"
+        return None, ""
+
+    def _reload_nav_steps_tree(self):
+        if not hasattr(self, "tree_nav_steps"):
+            return
+        self.tree_nav_steps.delete(*self.tree_nav_steps.get_children())
+        steps, scope_desc = self._get_active_nav_steps_list()
+        if hasattr(self, "sec_stage_nav"):
+            if steps is None:
+                self.sec_stage_nav.set_summary("请先在上方选中一个关卡")
+            else:
+                self.sec_stage_nav.set_summary(f"{scope_desc} ({len(steps)} 步)")
+        if not steps:
+            return
+        type_map = {"click": "📍坐标", "template": "🖼识图", "ocr": "🔤识字", "team_join_room": "🤝进房"}
+        for i, step in enumerate(steps):
+            stype = step.get("type", "click")
+            if stype == "template":
+                tgt_txt = f"{step.get('template', '')} ({step.get('x', 0)},{step.get('y', 0)})"
+            elif stype == "ocr":
+                tgt_txt = f"找字「{step.get('text', '')}」"
+            elif stype == "team_join_room":
+                tgt_txt = f"房号→兜底快速加入({step.get('x', 1500)},{step.get('y', 745)})"
+            else:
+                tgt_txt = f"({step.get('x', 0)}, {step.get('y', 0)})"
+            ztag = "even" if (i % 2 == 1) else "odd"
+            self.tree_nav_steps.insert(
+                "",
+                "end",
+                values=(i + 1, type_map.get(stype, stype), step.get("name", ""), tgt_txt, step.get("delay", 1.2)),
+                tags=(ztag,),
+            )
+
+    def _add_nav_ocr_step(self):
+        steps, scope_desc = self._get_active_nav_steps_list()
+        if steps is None:
+            messagebox.showinfo("提示", "请先选中一个关卡，或切换为全局路线！")
+            return
+        st = self._get_selected_stage_entry()
+        init_kw = st.get("name", "") if st else ""
+        kw = simpledialog.askstring(
+            "添加中文识字找关步骤 (Windows 原生 OCR)",
+            f"将添加到路线【{scope_desc}】\n请输入要识别并点击的界面中文/文字（如关卡名或按钮文字）：",
+            initialvalue=init_kw,
+        )
+        if not kw or not kw.strip():
+            return
+        kw = kw.strip()
+        delay_s = simpledialog.askfloat("点击后等待", "找到文字并点击后等待秒数：", initialvalue=1.5, minvalue=0.1, maxvalue=20.0)
+        steps.append(
+            {
+                "type": "ocr",
+                "name": f"识字点击【{kw}】",
+                "text": kw,
+                "delay": round(float(delay_s or 1.5), 2),
+                "wait_timeout": 8.0,
+            }
+        )
+        self._reload_nav_steps_tree()
+        self._refresh_stage_catalog_ui()
+        self.save_config()
+        self.log(f"✅ 已向【{scope_desc}】添加识字找关步骤：「{kw}」")
+
+    def _edit_nav_step_delay(self):
+        sel = self.tree_nav_steps.selection()
+        steps, _ = self._get_active_nav_steps_list()
+        if not sel or steps is None:
+            return
+        idx = self.tree_nav_steps.index(sel[0])
+        if not (0 <= idx < len(steps)):
+            return
+        cur_d = float(steps[idx].get("delay", 1.2))
+        val = simpledialog.askfloat("修改等待秒数", f"步骤【{steps[idx].get('name', '')}】点击后等待(秒)：", initialvalue=cur_d, minvalue=0.1, maxvalue=30.0)
+        if val is not None:
+            steps[idx]["delay"] = round(float(val), 2)
+            self._reload_nav_steps_tree()
+            self.save_config(silent=True)
+
+    def _move_nav_step(self, delta: int):
+        sel = self.tree_nav_steps.selection()
+        steps, _ = self._get_active_nav_steps_list()
+        if not sel or steps is None:
+            return
+        idx = self.tree_nav_steps.index(sel[0])
+        nxt = idx + delta
+        if 0 <= idx < len(steps) and 0 <= nxt < len(steps):
+            steps[idx], steps[nxt] = steps[nxt], steps[idx]
+            self._reload_nav_steps_tree()
+            items = self.tree_nav_steps.get_children()
+            if 0 <= nxt < len(items):
+                self.tree_nav_steps.selection_set(items[nxt])
+            self.save_config(silent=True)
+
+    def _delete_nav_step(self):
+        sel = self.tree_nav_steps.selection()
+        steps, _ = self._get_active_nav_steps_list()
+        if not sel or steps is None:
+            return
+        idx = self.tree_nav_steps.index(sel[0])
+        if 0 <= idx < len(steps):
+            steps.pop(idx)
+            self._reload_nav_steps_tree()
+            self._refresh_stage_catalog_ui()
+            self.save_config()
+
+    def _test_current_nav_route(self):
+        steps, scope_desc = self._get_active_nav_steps_list()
+        if not steps:
+            messagebox.showinfo("提示", "当前路线还没有任何步骤！")
+            return
+        self.log(f"🧪 开始测试执行导航路线：【{scope_desc}】({len(steps)} 步)...")
+        threading.Thread(
+            target=lambda: self._exec_nav_steps(list(steps), label=scope_desc, token=None, ctx=None),
+            daemon=True,
+        ).start()
+
+    def _test_navigate_selected_stage(self):
+        st = self._get_selected_stage_entry()
+        if not st:
+            messagebox.showinfo("提示", "请先在【📂 关卡库】中选中一个关卡！")
+            return
+        self.log(f"🧪 开始测试自动寻找并进入关卡：【[{st.get('category')}] {st.get('name')}】...")
+        threading.Thread(
+            target=lambda: self._navigate_to_stage(st, role="solo", token=None, ctx=None),
+            daemon=True,
+        ).start()
+
+    # ==================== 移动板块锚点管理 & 连续局部追踪引擎（浮空岛 / 星际专用） ====================
+    def _get_moving_anchors(self, deck: dict = None) -> list:
+        d = deck if isinstance(deck, dict) else self.get_cur_deck()
+        ancs = d.get("moving_anchors")
+        if not isinstance(ancs, list):
+            ancs = []
+            d["moving_anchors"] = ancs
+        return ancs
+
+    def _get_selected_moving_anchor(self):
+        nm = (self.var_bind_anchor.get() if hasattr(self, "var_bind_anchor") else "").strip()
+        if not nm or nm == "(固定坐标)":
+            return None
+        for a in self._get_moving_anchors():
+            if a.get("name") == nm:
+                return a
+        return None
+
+    def _refresh_moving_anchors_ui(self):
+        deck = self.get_cur_deck()
+        ancs = self._get_moving_anchors(deck)
+        names = ["(固定坐标)"] + [a.get("name", "板块") for a in ancs]
+        if hasattr(self, "bind_anchor_combo"):
+            self.bind_anchor_combo["values"] = names
+            if self.var_bind_anchor.get() not in names:
+                self.var_bind_anchor.set("(固定坐标)")
+        if hasattr(self, "sec_moving_tiles"):
+            en = bool(deck.get("options", {}).get("moving_tiles_mode", False))
+            if ancs or en:
+                corr_n = sum(1 for a in ancs if a.get("corridor"))
+                parts = []
+                if en:
+                    parts.append("延后队列✓")
+                if ancs:
+                    parts.append(f"{len(ancs)}板块(轨道{corr_n})")
+                self.sec_moving_tiles.set_summary(" · ".join(parts))
+            else:
+                self.sec_moving_tiles.set_summary("未启用")
+
+    def _bind_selected_place_to_anchor(self):
+        sel = self.tree_place.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先在【2.放卡布阵】列表中选中要绑定的放卡步骤！")
+            return
+        cur_anc = self._get_selected_moving_anchor()
+        deck = self.get_cur_deck()
+        plist = deck.get("placements", [])
+        for iid in sel:
+            idx = self.tree_place.index(iid)
+            if 0 <= idx < len(plist):
+                if cur_anc:
+                    plist[idx]["anchor_id"] = cur_anc["id"]
+                else:
+                    plist[idx].pop("anchor_id", None)
+        self._reload_place_tree()
+        self.save_config()
+        if cur_anc:
+            self.log(f"🔗 已将选中的 {len(sel)} 个放卡步骤绑定到移动板块【{cur_anc['name']}】！")
+        else:
+            self.log(f"🔗 已将选中的 {len(sel)} 个放卡步骤恢复为【固定坐标】模式。")
+
+    def _delete_selected_anchor(self):
+        cur_anc = self._get_selected_moving_anchor()
+        if not cur_anc:
+            messagebox.showinfo("提示", "请先在【绑定板块】下拉框中选择要删除的移动板块！")
+            return
+        if not messagebox.askyesno("确认删除", f"确定删除移动板块锚点【{cur_anc['name']}】吗？绑定到该板块的步骤将恢复为固定坐标。"):
+            return
+        deck = self.get_cur_deck()
+        aid = cur_anc["id"]
+        deck["moving_anchors"] = [a for a in self._get_moving_anchors(deck) if a.get("id") != aid]
+        for p in deck.get("placements", []):
+            if p.get("anchor_id") == aid:
+                p.pop("anchor_id", None)
+        self.var_bind_anchor.set("(固定坐标)")
+        self._refresh_moving_anchors_ui()
+        self._reload_place_tree()
+        self.save_config()
+        self.log(f"🗑 已删除移动板块锚点【{cur_anc['name']}】。")
+
+    def _test_track_selected_anchor(self):
+        cur_anc = self._get_selected_moving_anchor()
+        if not cur_anc:
+            messagebox.showinfo("提示", "请先在【绑定板块】下拉框中选择一个移动板块锚点！")
+            return
+
+        def _run():
+            fake_ctx = {"hwnd": self.hwnd, "capturer": FastWindowCapturer(), "anchor_state": {}}
+            ok, ax, ay, vx, vy, sc = self._locate_anchor_live(cur_anc, ctx=fake_ctx)
+            if ok:
+                dx = ax - int(cur_anc.get("base_x", ax))
+                dy = ay - int(cur_anc.get("base_y", ay))
+                self.log(
+                    f"🛸 [测追踪成功] 板块【{cur_anc['name']}】当前坐标 ({ax}, {ay})，"
+                    f"相对基准偏移 ({dx:+d}, {dy:+d})，匹配度={sc:.2f}"
+                )
+            else:
+                self.log(f"⚠ [测追踪未命中] 板块【{cur_anc['name']}】当前画面未找到锚点（匹配度={sc:.2f}），请确认画面已进入战斗或适当扩大轨道范围！")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _locate_anchor_live(self, anchor: dict, ctx=None, screen: Image.Image = None):
+        """
+        【移动板块刚体锚点实时追踪】：
+        1. 若配置了活动轨道框 corridor，只在轨道内搜索（彻底隔离长得一模一样的相邻板块）；
+        2. 启用连续局部追踪时，优先在上一帧速度外推预测位置的 ±85px 窗口内锁定（~1.5ms，绝不跨板跳变）；
+        3. 自动维护 EMA 瞬时速度 (vx, vy) 供提前量补偿。
+        返回: (found, ax, ay, vx, vy, score)
+        """
+        tpl_name = anchor.get("template", "")
+        tpl_path = os.path.join(NAV_TEMPLATE_DIR, tpl_name) if tpl_name else ""
+        if not tpl_path or not os.path.exists(tpl_path):
+            return False, 0, 0, 0.0, 0.0, 0.0
+        hwnd = self._ctx_hwnd(ctx)
+        cap = self._ctx_cap(ctx)
+        scr = screen if screen is not None else cap.capture_full(hwnd)
+        if scr is None:
+            return False, 0, 0, 0.0, 0.0, 0.0
+        sw, sh = scr.size
+        thresh = float(anchor.get("thresh", 0.72) or 0.72)
+        corr = anchor.get("corridor")
+        if corr and len(corr) == 4:
+            bx0 = max(0, min(sw - 1, int(corr[0])))
+            by0 = max(0, min(sh - 1, int(corr[1])))
+            bx1 = max(bx0 + 20, min(sw, int(corr[2])))
+            by1 = max(by0 + 20, min(sh, int(corr[3])))
+        else:
+            bx0, by0, bx1, by1 = 0, 0, sw, sh
+
+        aid = anchor.get("id", anchor.get("name", ""))
+        st_map = ctx.setdefault("anchor_state", {}) if isinstance(ctx, dict) else {}
+        prev = st_map.get(aid)
+        now_t = time.perf_counter()
+
+        found, ax, ay, sc = False, 0, 0, 0.0
+        # 第一步：连续帧局部预测窗口追踪（防同轨道长得一模一样的板块互串！）
+        if anchor.get("use_local_track", True) and prev is not None and (now_t - prev["ts"]) <= 2.5:
+            dt_pred = max(0.0, now_t - prev["ts"])
+            px = int(round(prev["x"] + prev["vx"] * dt_pred))
+            py = int(round(prev["y"] + prev["vy"] * dt_pred))
+            pad = 90
+            lx0 = max(bx0, px - pad)
+            ly0 = max(by0, py - pad)
+            lx1 = min(bx1, px + pad)
+            ly1 = min(by1, py + pad)
+            if (lx1 - lx0) >= 24 and (ly1 - ly0) >= 24:
+                ok_l, mx, my, sc_l = match_template_numpy(scr.crop((lx0, ly0, lx1, ly1)), tpl_path, thresh)
+                if ok_l:
+                    found, ax, ay, sc = True, lx0 + mx, ly0 + my, sc_l
+
+        # 第二步：若局部窗口未命中或首次锁定，在完整轨道范围内搜
+        if not found:
+            ok_g, mx, my, sc_g = match_template_numpy(scr.crop((bx0, by0, bx1, by1)), tpl_path, thresh)
+            sc = sc_g
+            if ok_g:
+                found, ax, ay = True, bx0 + mx, by0 + my
+
+        if not found:
+            return False, 0, 0, 0.0, 0.0, sc
+
+        vx, vy = 0.0, 0.0
+        if prev is not None:
+            dt = now_t - prev["ts"]
+            if 0.015 <= dt <= 1.5:
+                inst_vx = (ax - prev["x"]) / dt
+                inst_vy = (ay - prev["y"]) / dt
+                vx = 0.65 * inst_vx + 0.35 * prev.get("vx", 0.0)
+                vy = 0.65 * inst_vy + 0.35 * prev.get("vy", 0.0)
+        st_map[aid] = {"x": ax, "y": ay, "ts": now_t, "vx": vx, "vy": vy}
+        return True, ax, ay, vx, vy, sc
+
+    def _resolve_step_xy(self, step: dict, cur_deck: dict, ctx=None):
+        """解析放卡步骤此刻的真实目标坐标：固定步骤直接返回 (x,y)；绑定移动板块时实时追锚点并加提前量补偿"""
+        aid = (step.get("anchor_id") or "").strip()
+        if not aid:
+            return True, int(step["x"]), int(step["y"]), ""
+        anchor = None
+        for a in (cur_deck.get("moving_anchors") or []):
+            if a.get("id") == aid:
+                anchor = a
+                break
+        if anchor is None:
+            return True, int(step["x"]), int(step["y"]), ""
+
+        ok1, ax, ay, vx, vy, sc = self._locate_anchor_live(anchor, ctx=ctx)
+        if not ok1:
+            return False, 0, 0, f"板块[{anchor.get('name', aid)}]未锁定({sc:.2f})"
+        # 若首次锁定尚无速度估计，隔 45ms 补采一帧算出实时移动速度以防高速板块落偏
+        st_map = ctx.setdefault("anchor_state", {}) if isinstance(ctx, dict) else {}
+        if abs(vx) < 1.0 and abs(vy) < 1.0 and not st_map.get(f"_vel_init_{aid}"):
+            time.sleep(0.045)
+            ok2, ax2, ay2, vx2, vy2, sc2 = self._locate_anchor_live(anchor, ctx=ctx)
+            if ok2:
+                ax, ay, vx, vy, sc = ax2, ay2, vx2, vy2, sc2
+            st_map[f"_vel_init_{aid}"] = True
+
+        # 点击卡槽 -> 落子耗时约 85ms，保守施加提前量补偿（上限 ±38px 防抖动飞出）
+        lead_x = max(-38.0, min(38.0, vx * 0.085))
+        lead_y = max(-38.0, min(38.0, vy * 0.085))
+        dx_rel = int(step["x"]) - int(anchor.get("base_x", step["x"]))
+        dy_rel = int(step["y"]) - int(anchor.get("base_y", step["y"]))
+        tx = int(round(ax + dx_rel + lead_x))
+        ty = int(round(ay + dy_rel + lead_y))
+        hwnd = self._ctx_hwnd(ctx)
+        l, t, r, b = get_window_rect(hwnd)
+        iw, ih = r - l, b - t
+        if iw > 100 and ih > 100 and not (20 <= tx < iw - 20 and 20 <= ty < ih - 20):
+            return False, 0, 0, f"板块[{anchor.get('name', aid)}]暂漂出画面"
+        return True, tx, ty, f"追[{anchor.get('name', aid)}]({ax},{ay})"
 
     # ==================== 后台自动执行动作 ====================
     def _is_active(self, token=None) -> bool:
@@ -6038,6 +8520,10 @@ class MeishiBotGUI:
 
         # 铲子专属逻辑：无火苗消耗、无CD，点铲子 -> 点目标格 -> 补一次右键防空地粘铲子
         if "铲" in cname:
+            if step.get("anchor_id"):
+                ok_a, gx, gy, _ = self._resolve_step_xy(step, self._ctx_deck(ctx), ctx=ctx)
+                if not ok_a:
+                    return "anchor_miss"
             bg_click_fast(hwnd, cx, cy)
             time.sleep(0.065)
             bg_click_fast(hwnd, gx, gy)
@@ -6094,6 +8580,14 @@ class MeishiBotGUI:
                     skip_map.pop(cname, None)
 
         fire_init = self._read_fire_fast(ctx=ctx) if (verify and has_fire_roi) else None
+
+        # 4) 移动板块刚体锚点实时解算（固定坐标步骤 0 开销；若板块暂未锁定/漂出画面，零点击直接返回 "anchor_miss"！）
+        if step.get("anchor_id"):
+            ok_anc, gx, gy, anc_info = self._resolve_step_xy(step, self._ctx_deck(ctx), ctx=ctx)
+            if not ok_anc:
+                if ctx is not None:
+                    ctx["last_cd_info"] = anc_info
+                return "anchor_miss"
 
         # 1. 点击卡槽拿卡 -> 点击场地放卡
         bg_click_fast(hwnd, cx, cy)
@@ -6411,9 +8905,352 @@ class MeishiBotGUI:
             self.save_config(silent=True)
         self._refresh_clear_count_ui()
 
+    def _read_room_number_from_screen(self, ctx=None) -> str:
+        """从房间左上角【房间:XXXX】区域用 3 倍放大 WinRT OCR 精准读取当前房号（供组队队员精准入房）"""
+        hwnd = self._ctx_hwnd(ctx)
+        cap = self._ctx_cap(ctx)
+        scr = cap.capture_full(hwnd)
+        if scr is None:
+            return ""
+        w, h = scr.size
+        if w < 800 or h < 400:
+            return ""
+        # 2560x1366 下房号位于 (540, 35, 730, 95)，按窗口比例自适应兼容
+        sx = w / 2560.0
+        sy = h / 1366.0
+        box = (int(540 * sx), int(35 * sy), int(730 * sx), int(95 * sy))
+        crop = scr.crop(box)
+        up = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.BICUBIC)
+        # 借用 ocr_find_text_winrt 扫描任意数字（先用常见前缀或直接提取全部行）
+        tmp_path = os.path.join(DATA_DIR, f"_tmp_rn_{os.getpid()}_{int(time.time()*1000)%100000}.png")
+        try:
+            up.convert("RGB").save(tmp_path)
+            ps = (
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+                "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+                "$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0];"
+                "Function Await($t,$r){$m=$asTaskGeneric.MakeGenericMethod($r);$n=$m.Invoke($null,@($t));$n.Wait(-1)|Out-Null;$n.Result};"
+                "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null;"
+                "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null;"
+                "[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]|Out-Null;"
+                "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null;"
+                f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{tmp_path.replace(chr(39), chr(39)*2)}')) ([Windows.Storage.StorageFile]);"
+                "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+                "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+                "$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+                "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
+                "$r=Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]);"
+                "$r.Text"
+            )
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                capture_output=True, text=True, encoding="utf-8", errors="ignore",
+                timeout=6.0, startupinfo=si, creationflags=0x08000000,
+            )
+            m = re.search(r"\d{3,6}", proc.stdout or "")
+            return m.group(0) if m else ""
+        except Exception:
+            return ""
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+
+    # ==================== 自动找关 / 进关 / 退房 / 单刷与组队自动换关引擎 ====================
+    def _exec_nav_steps(self, steps: list, label: str = "", token=None, ctx=None) -> bool:
+        """执行一段关卡导航步骤（支持坐标点击 / 识图找图标 / Windows 原生中文 OCR 识字找关）"""
+        if not steps:
+            return True
+        hwnd = self._ctx_hwnd(ctx)
+        cap = self._ctx_cap(ctx)
+        pfx = self._ctx_prefix(ctx)
+        thresh_def = float(self.config.get("template_threshold", 0.80))
+        all_ok = True
+        for i, step in enumerate(steps):
+            if not self._is_active(token):
+                return False
+            stype = step.get("type", "click")
+            sname = step.get("name") or f"步骤{i+1}"
+            delay = max(0.05, float(step.get("delay", 1.2) or 1.2))
+            if stype == "click":
+                gx, gy = int(step.get("x", 0)), int(step.get("y", 0))
+                if gx > 0 or gy > 0:
+                    bg_click(hwnd, gx, gy)
+                    self.log(f"{pfx}🧭 [{label or '导航'}] ({i+1}/{len(steps)}) 点击【{sname}】({gx}, {gy})")
+                self._sleep_interruptible(delay, token)
+            elif stype == "template":
+                tpl_name = step.get("template", "")
+                tpl_path = os.path.join(NAV_TEMPLATE_DIR, tpl_name) if tpl_name else ""
+                if tpl_path and not os.path.exists(tpl_path):
+                    tpl_path = os.path.join(TEMPLATE_DIR, tpl_name)
+                wait_to = max(1.0, float(step.get("wait_timeout", 8.0) or 8.0))
+                st_thresh = float(step.get("thresh", min(thresh_def, 0.78)) or 0.78)
+                deadline = time.time() + wait_to
+                matched = False
+                while self._is_active(token) and time.time() < deadline:
+                    scr = cap.capture_full(hwnd)
+                    if scr is not None and tpl_path and os.path.exists(tpl_path):
+                        ok, mx, my, sc = match_template_numpy(scr, tpl_path, st_thresh)
+                        if ok:
+                            bg_click(hwnd, mx, my)
+                            self.log(f"{pfx}🧭 [{label or '导航'}] ({i+1}/{len(steps)}) 识图命中【{sname}】({mx},{my}, 匹配={sc:.2f})")
+                            matched = True
+                            break
+                    self._sleep_interruptible(0.35, token)
+                if not matched and self._is_active(token):
+                    fbx, fby = int(step.get("x", 0)), int(step.get("y", 0))
+                    if fbx > 0 or fby > 0:
+                        bg_click(hwnd, fbx, fby)
+                        self.log(f"{pfx}⚠ [{label or '导航'}] 识图【{sname}】超时，回退点击预设坐标 ({fbx}, {fby})")
+                    else:
+                        self.log(f"{pfx}⚠ [{label or '导航'}] 识图【{sname}】未找到目标，跳过此步")
+                        all_ok = False
+                self._sleep_interruptible(delay, token)
+            elif stype == "ocr":
+                kw = (step.get("text") or sname).strip()
+                wait_to = max(1.5, float(step.get("wait_timeout", 8.0) or 8.0))
+                deadline = time.time() + wait_to
+                matched = False
+                while self._is_active(token) and time.time() < deadline:
+                    scr = cap.capture_full(hwnd)
+                    if scr is not None:
+                        ok, mx, my, txt_got = ocr_find_text_winrt(scr, kw)
+                        if ok:
+                            bg_click(hwnd, mx, my)
+                            self.log(f"{pfx}🧭 [{label or '导航'}] ({i+1}/{len(steps)}) 识字命中「{txt_got}」({mx},{my})")
+                            matched = True
+                            break
+                    self._sleep_interruptible(0.5, token)
+                if not matched and self._is_active(token):
+                    fbx, fby = int(step.get("x", 0)), int(step.get("y", 0))
+                    if fbx > 0 or fby > 0:
+                        bg_click(hwnd, fbx, fby)
+                        self.log(f"{pfx}⚠ [{label or '导航'}] 识字「{kw}」超时，回退点击预设坐标 ({fbx}, {fby})")
+                    else:
+                        self.log(f"{pfx}⚠ [{label or '导航'}] 识字未找到「{kw}」")
+                        all_ok = False
+                self._sleep_interruptible(delay, token)
+            elif stype == "team_join_room":
+                # 组队队员专属入房步骤：若已获取房主精准房号，直接填【请输入房间号】(1200,160)+点【进入房间】(1445,155)；
+                # 若无房号或未进房，自动兜底点击【快速加入】(1500,745)！
+                with self._team_lock:
+                    rnum = str(getattr(self, "_team_room_number", "") or "").strip()
+                joined_by_num = False
+                if rnum:
+                    self.log(f"{pfx}🤝 [{label or '队员入房'}] 填入房主房号 [{rnum}] 并点击【进入房间】...")
+                    bg_clear_and_type(hwnd, 1200, 160, rnum)
+                    self._sleep_interruptible(0.25, token)
+                    if self._is_active(token):
+                        bg_click(hwnd, 1445, 155)
+                        self._sleep_interruptible(1.8, token)
+                        if self._is_already_in_room_or_battle(ctx=ctx):
+                            joined_by_num = True
+                if not joined_by_num and self._is_active(token):
+                    fbx = int(step.get("x", 1500) or 1500)
+                    fby = int(step.get("y", 745) or 745)
+                    bg_click(hwnd, fbx, fby)
+                    self.log(f"{pfx}🤝 [{label or '队员入房'}] 点击【快速加入】({fbx}, {fby})")
+                    self._sleep_interruptible(delay, token)
+        if self._is_active(token):
+            self._park_cursor_left(ctx=ctx)
+        return all_ok
+
+    def _build_stage_nav_route(self, stage_obj: dict, role: str = "solo") -> list:
+        """按角色（单刷 / 组队房主 / 组队队员）拼装完整自动找关进房路线"""
+        if not isinstance(stage_obj, dict):
+            return []
+        cat = self._get_stage_catalog()
+        cat_name = stage_obj.get("category", "")
+        cat_steps = list((cat.get("categories") or {}).get(cat_name, {}).get("enter_steps") or [])
+        enter_steps = list(stage_obj.get("enter_steps") or [])
+        host_steps = list(stage_obj.get("team_host_steps") or [])
+        member_steps = list(stage_obj.get("team_member_steps") or [])
+        global_member = list(cat.get("team_join_steps") or [])
+        ocr_kw = (stage_obj.get("ocr_keyword") or "").strip()
+
+        if role == "member":
+            if member_steps:
+                uses_island = any(st.get("type") == "team_join_room" for st in member_steps)
+                return (cat_steps + member_steps) if uses_island else member_steps
+            if global_member:
+                return global_member
+            if enter_steps:
+                return cat_steps + enter_steps
+            if ocr_kw:
+                return cat_steps + [{"type": "ocr", "name": f"识字找关【{ocr_kw}】", "text": ocr_kw, "delay": 1.5}]
+            return cat_steps
+
+        if role == "host":
+            core = host_steps if host_steps else enter_steps
+            if not core and ocr_kw:
+                core = [{"type": "ocr", "name": f"识字找关【{ocr_kw}】", "text": ocr_kw, "delay": 1.5}]
+            return cat_steps + core
+
+        # solo
+        core = enter_steps
+        if not core and ocr_kw:
+            core = [{"type": "ocr", "name": f"识字找关【{ocr_kw}】", "text": ocr_kw, "delay": 1.5}]
+        return cat_steps + core
+
+    def _exit_current_room(self, stage_obj: dict = None, token=None, ctx=None) -> bool:
+        """自动退出当前房间回到大地图/选关界面（为换关做准备）"""
+        cat = self._get_stage_catalog()
+        steps = list((stage_obj or {}).get("exit_steps") or []) or list(cat.get("exit_room_steps") or [])
+        if not steps:
+            self.log(f"{self._ctx_prefix(ctx)}💡 未录制【全局退房回地图】步骤，跳过退房直接执行进关导航。")
+            return True
+        return self._exec_nav_steps(steps, label="退房回地图", token=token, ctx=ctx)
+
+    def _is_already_in_room_or_battle(self, ctx=None) -> bool:
+        """判断当前账号画面是否已经处于【选卡房间】或【战斗内】，避免启动时重复执行导航"""
+        hwnd = self._ctx_hwnd(ctx)
+        cap = self._ctx_cap(ctx)
+        cur_deck_name = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+        thresh = float(self.config.get("template_threshold", 0.84))
+        scr = cap.capture_full(hwnd)
+        if scr is None:
+            return False
+        for tpl_fn, th in [
+            ("stage_select.png", thresh),
+            ("stage_ready.png", thresh),
+            ("stage_place_hero.png", 0.58),
+            ("btn_continue.png", thresh),
+            ("stage_finish.png", thresh),
+        ]:
+            tp = self._resolve_template(tpl_fn, cur_deck_name)
+            if os.path.exists(tp):
+                ok, _, _, _ = match_template_numpy(scr, tp, th)
+                if ok:
+                    return True
+        if self._read_fire_fast(ctx=ctx) is not None:
+            return True
+        return False
+
+    def _navigate_to_stage(self, stage_obj: dict, role: str = "solo", token=None, ctx=None) -> bool:
+        """执行指定关卡的自动寻找与进入流程，并等待房间界面就绪"""
+        if not stage_obj:
+            return False
+        pfx = self._ctx_prefix(ctx)
+        st_label = f"[{stage_obj.get('category', '')}] {stage_obj.get('name', '')}"
+        route = self._build_stage_nav_route(stage_obj, role=role)
+        if not route:
+            self.log(f"{pfx}⚠ 关卡【{st_label}】尚未配置进关路线或识字关键词，请先在【4.关卡计划】中录制！")
+            return False
+        self.log(f"{pfx}🧭 开始自动寻找并进入关卡【{st_label}】({len(route)} 步)...")
+        ok = self._exec_nav_steps(route, label=f"进关:{stage_obj.get('name', '')}", token=token, ctx=ctx)
+        # 进入后最多等 6 秒确认已到达房间（识别到开始/准备按钮即提前放行）
+        hwnd = self._ctx_hwnd(ctx)
+        cap = self._ctx_cap(ctx)
+        cur_deck_name = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+        thresh = float(self.config.get("template_threshold", 0.84))
+        tpl_sel = self._resolve_template("stage_select.png", cur_deck_name)
+        tpl_rdy = self._resolve_template("stage_ready.png", cur_deck_name)
+        deadline = time.time() + 6.0
+        while self._is_active(token) and time.time() < deadline:
+            scr = cap.capture_full(hwnd)
+            if scr is not None:
+                if role == "member" and os.path.exists(tpl_rdy):
+                    f_r, _, _, _ = match_template_numpy(scr, tpl_rdy, thresh)
+                    if f_r:
+                        self.log(f"{pfx}✅ 已成功进入关卡【{st_label}】房间（检测到准备按钮）！")
+                        return True
+                if os.path.exists(tpl_sel):
+                    f_s, _, _, _ = match_template_numpy(scr, tpl_sel, thresh)
+                    if f_s:
+                        self.log(f"{pfx}✅ 已成功进入关卡【{st_label}】房间（检测到开战按钮）！")
+                        return True
+            self._sleep_interruptible(0.4, token)
+        return ok
+
+    def _get_plan_owner_for_ctx(self, ctx=None):
+        """解析该运行上下文应使用的关卡计划归属对象（组队队员开启跟随时自动共享房主计划）"""
+        if ctx and ctx.get("is_team") and ctx.get("role") == "member":
+            if self.config.get("team_follow_host_plan", True):
+                host_id = getattr(self, "_team_host_id", "")
+                if host_id:
+                    for a in self.config.get("accounts") or []:
+                        if a.get("id") == host_id:
+                            return self._get_plan_owner(a), True
+        if ctx and isinstance(ctx.get("acc"), dict):
+            return self._get_plan_owner(ctx["acc"]), False
+        return self._get_plan_owner(), False
+
+    def _get_active_plan_entry(self, owner: dict):
+        """返回 (active_index, plan_item, stage_obj, enabled_total, active_rank)；未启用计划队列时返回 (None, None, None, 0, 0)"""
+        if not isinstance(owner, dict) or not owner.get("stage_plan_enabled", False):
+            return None, None, None, 0, 0
+        plan = owner.get("stage_plan") or []
+        enabled_indices = [i for i, it in enumerate(plan) if it.get("enabled", True)]
+        if not enabled_indices:
+            return None, None, None, 0, 0
+        for rank, i in enumerate(enabled_indices, start=1):
+            it = plan[i]
+            tgt = max(0, int(it.get("target", 0) or 0))
+            done = max(0, int(it.get("done", 0) or 0))
+            if tgt == 0 or done < tgt:
+                st = self._get_stage_by_id(it.get("stage_id", "")) or self._get_stage_by_name(
+                    it.get("stage_name", ""), it.get("category", "")
+                )
+                return i, it, st, len(enabled_indices), rank
+        return -1, None, None, len(enabled_indices), len(enabled_indices)
+
+    def _apply_stage_deck_for_ctx(self, ctx, stage_obj: dict = None, plan_item: dict = None):
+        """按关卡计划/默认卡组自动切换当前账号的卡组方案（若账号中存在该方案名）"""
+        if not ctx:
+            return
+        role = ctx.get("role", "solo")
+        acc = ctx.get("acc")
+        decks = (acc.get("decks") if isinstance(acc, dict) else self.config.get("decks")) or {}
+        candidates = []
+        if role == "member":
+            if plan_item and plan_item.get("member_deck"):
+                candidates.append(plan_item["member_deck"])
+            if stage_obj and stage_obj.get("default_deck"):
+                candidates.append(stage_obj["default_deck"])
+            if stage_obj and stage_obj.get("name"):
+                candidates.append(stage_obj["name"])
+        else:
+            if plan_item and plan_item.get("deck"):
+                candidates.append(plan_item["deck"])
+            if stage_obj and stage_obj.get("default_deck"):
+                candidates.append(stage_obj["default_deck"])
+            if stage_obj and stage_obj.get("name"):
+                candidates.append(stage_obj["name"])
+        chosen = ""
+        for cand in candidates:
+            c = (cand or "").strip()
+            if c and c in decks:
+                chosen = c
+                break
+        if chosen and ctx.get("deck_name") != chosen:
+            ctx["deck_name"] = chosen
+            if isinstance(acc, dict):
+                acc["active_deck"] = chosen
+            elif acc is None:
+                self.config["active_deck"] = chosen
+            # 如果界面当前正看着这个账号，同步刷新下拉框显示
+            cur_acc_id = self.config.get("active_account_id", "")
+            if (not ctx.get("acc_id")) or ctx.get("acc_id") == cur_acc_id:
+                self.root.after(0, lambda d=chosen: (self.var_active_deck.set(d), self._refresh_deck_ui()))
+            self.log(f"{self._ctx_prefix(ctx)}🃏 已为新关卡自动切换卡组方案：【{chosen}】")
+
     def _refresh_clear_count_ui(self):
-        """按账号分别展示刷关次数与目标进度：单号显示【账号名: 3/10 次】，多号并排显示【号A:3/10 | 号B:2】"""
+        """按账号分别展示刷关次数与目标进度（启用关卡计划队列时附带当前关卡名与队列进度）"""
         if not hasattr(self, "lbl_clear_count"):
+            return
+        cur_k, cur_acc, _ = self._get_current_run_key()
+        cur_owner = self._get_plan_owner(cur_acc) if cur_acc else self._get_plan_owner()
+        p_idx, p_item, _, p_tot, p_rank = self._get_active_plan_entry(cur_owner)
+        if p_item is not None and p_tot > 0:
+            st_nm = p_item.get("stage_name", "关卡")
+            d_cnt = int(p_item.get("done", 0) or 0)
+            t_cnt = int(p_item.get("target", 0) or 0)
+            frac = f"{d_cnt}/{t_cnt}" if t_cnt > 0 else f"{d_cnt}"
+            self.lbl_clear_count.config(text=f"🏆 {st_nm}: {frac} [{p_rank}/{p_tot}]")
             return
         with self._team_lock:
             items = [
@@ -6422,9 +9259,10 @@ class MeishiBotGUI:
                 if cnt > 0
             ]
         if not items:
-            cur_k, cur_acc, _ = self._get_current_run_key()
             tgt = self._get_target_clears_for_key(cur_k, acc=cur_acc)
-            txt = f"🏆 已刷: 0/{tgt} 次" if tgt > 0 else "🏆 已刷: 0 次"
+            sel_st = self._get_stage_by_id(cur_owner.get("selected_stage_id", ""))
+            st_pre = f"{sel_st['name']} " if sel_st else ""
+            txt = f"🏆 {st_pre}0/{tgt} 次" if tgt > 0 else f"🏆 {st_pre}已刷: 0 次"
         elif len(items) == 1:
             k, nm, cnt = items[0]
             tgt = self._get_target_clears_for_key(k)
@@ -6495,6 +9333,69 @@ class MeishiBotGUI:
             self._account_clear_names[key] = acc_name or key
             self.clear_count = sum(self._account_clear_counts.values())
         tgt = self._get_target_clears_for_key(key, acc=acc_obj)
+        is_team_host = bool(ctx and ctx.get("is_team") and ctx.get("role") == "host")
+        is_team_member = bool(ctx and ctx.get("is_team") and ctx.get("role") == "member")
+
+        # 优先检查【关卡计划队列】（单刷 / 组队房主按队列逐关推进并自动换关）
+        plan_owner, followed_host = self._get_plan_owner_for_ctx(ctx)
+        if plan_owner and plan_owner.get("stage_plan_enabled", False) and (not followed_host):
+            p_idx, p_item, cur_stage, p_tot, p_rank = self._get_active_plan_entry(plan_owner)
+            if p_item is not None and p_tot > 0:
+                p_item["done"] = int(p_item.get("done", 0) or 0) + 1
+                p_done = p_item["done"]
+                p_tgt = max(0, int(p_item.get("target", 0) or 0))
+                st_nm = p_item.get("stage_name", "当前关卡")
+                self.root.after(0, self._refresh_stage_plan_ui)
+                self.root.after(0, self._refresh_clear_count_ui)
+                self.root.after(0, lambda: self.save_config(silent=True))
+                t_str = f"/{p_tgt}" if p_tgt > 0 else ""
+                self.log(f"{pfx}🏆 计划关卡【{st_nm}】({p_rank}/{p_tot}) 已刷完第 {p_done}{t_str} 次！")
+
+                if p_tgt > 0 and p_done >= p_tgt:
+                    nxt_idx, nxt_item, nxt_stage, _, nxt_rank = self._get_active_plan_entry(plan_owner)
+                    if nxt_item is not None and nxt_idx is not None and nxt_idx >= 0:
+                        # 还有下一关：挂起自动换关指令（绝不停机！）
+                        if ctx is not None:
+                            ctx["pending_stage_switch"] = {
+                                "prev_stage": cur_stage,
+                                "prev_name": st_nm,
+                                "next_stage": nxt_stage,
+                                "next_item": nxt_item,
+                                "next_rank": nxt_rank,
+                                "total": p_tot,
+                            }
+                        if is_team_host:
+                            with self._team_lock:
+                                self._team_stage_seq += 1
+                                self._team_stage_target = nxt_stage
+                                self._team_stage_plan_item = nxt_item
+                                self._team_room_number = ""
+                                self._team_host_room_ready = False
+                                self._team_members_exited.clear()
+                                for mid in self._team_member_ids:
+                                    self._team_member_ready[mid] = False
+                        self.log(
+                            f"{pfx}🔄 计划关卡【{st_nm}】已刷满 {p_done}/{p_tgt} 次，"
+                            f"即将自动换关至下一关【{nxt_item.get('stage_name', '')}】({nxt_rank}/{p_tot})！"
+                        )
+                        return False
+                    # 整个关卡计划队列全部完成 -> 优雅停机（组队时通知队员同步停机）
+                    if is_team_host:
+                        with self._team_lock:
+                            self._team_host_finished = True
+                            self._team_host_finish_msg = f"房主【{acc_name or '房主'}】已完成全部 {p_tot} 个计划关卡"
+                    with self._runs_lock:
+                        rinfo = self._active_runs.get(run_key)
+                        if rinfo:
+                            self._active_tokens.discard(rinfo["token"])
+                    self.root.after(0, lambda rk=run_key, nm=acc_name, pt=p_tot: (
+                        self._stop_single_bot(rk, custom_log=f"🎉 账号【{nm or '当前窗口'}】已全部完成预设的 {pt} 个关卡刷关计划，已自动停止挂机！"),
+                        self._refresh_clear_count_ui(),
+                        self._refresh_stage_plan_ui(),
+                    ))
+                    return True
+                return False
+
         self.root.after(0, self._refresh_clear_count_ui)
         if acc_name:
             t_str = f"/{tgt}" if tgt > 0 else ""
@@ -6503,8 +9404,7 @@ class MeishiBotGUI:
             t_str = f"/{tgt}" if tgt > 0 else ""
             self.log(f"{pfx}🏆 本次累计已刷完第 {cnt}{t_str} 次！")
 
-        if tgt > 0 and cnt >= tgt:
-            is_team_host = bool(ctx and ctx.get("is_team") and ctx.get("role") == "host")
+        if tgt > 0 and cnt >= tgt and not (is_team_member and followed_host and plan_owner.get("stage_plan_enabled", False)):
             if is_team_host:
                 with self._team_lock:
                     self._team_host_finished = True
@@ -6518,7 +9418,6 @@ class MeishiBotGUI:
             return True
 
         # 组队队员兜底：若房主已经达标停机（哪怕队员计次因故少 1 次），本局结算翻牌完毕后立刻同步停机，绝不空等下一局！
-        is_team_member = bool(ctx and ctx.get("is_team") and ctx.get("role") == "member")
         if is_team_member and getattr(self, "_team_host_finished", False):
             reason_msg = getattr(self, "_team_host_finish_msg", "") or "房主已完成预设目标"
             with self._runs_lock:
@@ -6626,6 +9525,12 @@ class MeishiBotGUI:
             self._team_host_id = ""
             self._team_host_finished = False
             self._team_host_finish_msg = ""
+            self._team_stage_seq = 0
+            self._team_stage_target = None
+            self._team_stage_plan_item = None
+            self._team_room_number = ""
+            self._team_host_room_ready = False
+            self._team_members_exited.clear()
             self._team_status.clear()
         if not silent:
             self._refresh_run_buttons()
@@ -6673,6 +9578,15 @@ class MeishiBotGUI:
         if cur_key.startswith("hwnd:"):
             cur_key = f"hwnd:{pinned_hwnd}"
         disp_name = acc_name or f"窗口{pinned_hwnd}"
+        # 若上次计划队列已全部刷完，本次重新启动时自动归零计划进度开新一轮
+        solo_plan_owner = self._get_plan_owner(pinned_acc) if pinned_acc else self._get_plan_owner()
+        if solo_plan_owner.get("stage_plan_enabled", False):
+            p_idx0, _, _, p_tot0, _ = self._get_active_plan_entry(solo_plan_owner)
+            if p_tot0 > 0 and p_idx0 == -1:
+                for it0 in solo_plan_owner.get("stage_plan") or []:
+                    it0["done"] = 0
+                self._refresh_stage_plan_ui()
+                self.log(f"🔄 账号【{disp_name}】上次关卡计划已全部完成，本次启动已自动重置进度开新一轮！")
         # 若该账号上次已达预设刷关目标，重新启动时自动归零本账号计数方便开新一轮
         self._on_target_clears_change()
         tgt_clears = self._get_target_clears_for_key(cur_key, acc=pinned_acc)
@@ -6801,12 +9715,25 @@ class MeishiBotGUI:
             self._team_host_id = host_id
             self._team_host_finished = False
             self._team_host_finish_msg = ""
+            self._team_stage_seq = 0
+            self._team_stage_target = None
+            self._team_stage_plan_item = None
+            self._team_room_number = ""
+            self._team_host_room_ready = False
+            self._team_members_exited.clear()
             self._team_member_ids = list(member_ids)
             self._team_member_ready = {mid: False for mid in member_ids}
             self._team_status = {sp[0]["name"]: "启动中" for sp in team_specs}
             host_tgt = self._get_target_clears_for_key(host_id, include_team_fallback=False) if host_id else 0
             for acc, role, _, _ in team_specs:
                 aid = acc["id"]
+                p_own = self._get_plan_owner(acc)
+                if p_own.get("stage_plan_enabled", False):
+                    pi0, _, _, pt0, _ = self._get_active_plan_entry(p_own)
+                    if pt0 > 0 and pi0 == -1:
+                        for it0 in p_own.get("stage_plan") or []:
+                            it0["done"] = 0
+                        self.log(f"🔄 账号【{acc['name']}】上次关卡计划已全部完成，本次联刷已自动重置进度！")
                 own_tc = self._get_target_clears_for_key(aid, acc=acc, include_team_fallback=False)
                 t_c = self._get_target_clears_for_key(aid, acc=acc)
                 if role == "member" and own_tc == 0 and host_tgt > 0:
@@ -6882,13 +9809,17 @@ class MeishiBotGUI:
         place_idx = 0
         first_pass_done = False
         repair_state = {}
+        deferred_queue = []
         bounce_count = 0
         last_retry_log_ts = 0.0
         last_wait_fire_log_ts = 0.0
         last_stage_scan_ts = 0.0
         last_auto_login_ts = 0.0
+        last_disconnect_ocr_ts = 0.0
+        last_place_ok_ts = time.perf_counter()
         local_latest_fire = None
         has_entered_battle = False
+        actively_placing = False
         battle_fire_locked = False
         last_auto_fire_try_ts = 0.0
         loop_start_mono = time.perf_counter()
@@ -6898,10 +9829,12 @@ class MeishiBotGUI:
             nonlocal battle_fire_locked, last_auto_fire_try_ts
             battle_fire_locked = False
             last_auto_fire_try_ts = 0.0
+            deferred_queue.clear()
             if ctx is not None:
                 ctx["auto_fire_roi"] = None
                 ctx["card_ready_rgb"] = {}
                 ctx["card_cd_skip_since"] = {}
+                ctx["anchor_state"] = {}
                 ctx["last_cd_info"] = ""
 
         def _try_lock_battle_fire(screen_img=None):
@@ -6923,6 +9856,57 @@ class MeishiBotGUI:
                 self.root.after(0, lambda t=(full_txt or short_txt): self.lbl_bot_progress.config(text=t))
 
         try:
+            # 启动前关卡计划 / 预设关卡自动找关进房（已在房间或战斗内则自动跳过，绝不重复折腾！）
+            if ctx is not None:
+                ctx.setdefault("team_stage_seq", 0)
+            p_owner0, _ = self._get_plan_owner_for_ctx(ctx)
+            _, init_p_item, init_stage, _, _ = self._get_active_plan_entry(p_owner0)
+            if init_stage is None and p_owner0 and not p_owner0.get("stage_plan_enabled", False):
+                init_stage = self._get_stage_by_id(p_owner0.get("selected_stage_id", ""))
+            if init_stage is not None and self._is_active(my_token):
+                self._apply_stage_deck_for_ctx(ctx, init_stage, init_p_item)
+                if not self._is_already_in_room_or_battle(ctx=ctx):
+                    if is_team and role == "member":
+                        _set_prog("等房主建房")
+                        wait_dl = time.time() + 35.0
+                        while self._is_active(my_token) and time.time() < wait_dl:
+                            with self._team_lock:
+                                hr = bool(self._team_host_room_ready)
+                            if hr:
+                                break
+                            self._sleep_interruptible(0.4, my_token)
+                        if self._is_active(my_token):
+                            _set_prog(f"进房:{init_stage.get('name', '')}")
+                            self._navigate_to_stage(init_stage, role="member", token=my_token, ctx=ctx)
+                    else:
+                        if is_team and role == "host":
+                            with self._team_lock:
+                                self._team_host_room_ready = False
+                        _set_prog(f"找关:{init_stage.get('name', '')}")
+                        self._navigate_to_stage(
+                            init_stage,
+                            role=("host" if (is_team and role == "host") else "solo"),
+                            token=my_token,
+                            ctx=ctx,
+                        )
+                        if is_team and role == "host":
+                            rn_now = self._read_room_number_from_screen(ctx=ctx)
+                            with self._team_lock:
+                                self._team_room_number = rn_now
+                                self._team_host_room_ready = True
+                            if rn_now:
+                                self.log(f"{pfx}👑 房主已就位（房间号: {rn_now}），已通知队员精准入房！")
+                elif is_team and role == "host":
+                    rn_now = self._read_room_number_from_screen(ctx=ctx)
+                    with self._team_lock:
+                        self._team_room_number = rn_now
+                        self._team_host_room_ready = True
+            elif is_team and role == "host":
+                rn_now = self._read_room_number_from_screen(ctx=ctx)
+                with self._team_lock:
+                    self._team_room_number = rn_now
+                    self._team_host_room_ready = True
+
             # 如果勾选了“启动立即先放角色”，开跑前先放人物并等待开局倒计时
             hero_cfg = self._ctx_deck(ctx).get("hero", {})
             if hero_cfg.get("enabled", False) and hero_cfg.get("on_start", False):
@@ -6932,6 +9916,83 @@ class MeishiBotGUI:
 
             while self._is_active(my_token):
                 try:
+                    # A. 单刷 / 组队房主：上一关刚刷满目标次数 -> 自动退房、切卡组、找下一关进房！
+                    if ctx is not None and ctx.get("pending_stage_switch"):
+                        sw = ctx.pop("pending_stage_switch", None)
+                        if sw and self._is_active(my_token):
+                            nxt_st = sw.get("next_stage")
+                            nxt_it = sw.get("next_item")
+                            nxt_nm = (nxt_it or {}).get("stage_name") or (nxt_st or {}).get("name", "下一关")
+                            _set_prog(f"换关:{nxt_nm}")
+                            self._exit_current_room(sw.get("prev_stage"), token=my_token, ctx=ctx)
+                            if not self._is_active(my_token):
+                                break
+                            self._apply_stage_deck_for_ctx(ctx, nxt_st, nxt_it)
+                            if nxt_st is not None:
+                                self._navigate_to_stage(
+                                    nxt_st,
+                                    role=("host" if (is_team and role == "host") else "solo"),
+                                    token=my_token,
+                                    ctx=ctx,
+                                )
+                            if is_team and role == "host":
+                                rn_now = self._read_room_number_from_screen(ctx=ctx)
+                                with self._team_lock:
+                                    self._team_room_number = rn_now
+                                    self._team_host_room_ready = True
+                                rn_hint = f"（房间号: {rn_now}）" if rn_now else ""
+                                self.log(f"{pfx}👑 房主已进入新关卡【{nxt_nm}】房间{rn_hint}，已通知队员跟随入房！")
+                            place_idx = 0
+                            first_pass_done = False
+                            repair_state.clear()
+                            _reset_battle_fire_lock()
+                            has_entered_battle = False
+                            last_stage_scan_ts = 0.0
+                            continue
+
+                    # B. 组队队员：检测到房主发出自动换关指令 -> 退旧房 -> 等房主新房就绪 -> 切队员卡组 -> 跟随入房！
+                    if is_team and role == "member" and self.config.get("team_follow_host_plan", True):
+                        with self._team_lock:
+                            t_seq = int(getattr(self, "_team_stage_seq", 0))
+                            t_st = getattr(self, "_team_stage_target", None)
+                            t_it = getattr(self, "_team_stage_plan_item", None)
+                        cur_m_seq = int(ctx.get("team_stage_seq", 0)) if ctx else 0
+                        if t_seq > cur_m_seq and t_st is not None and (not has_entered_battle or not actively_placing):
+                            if ctx is not None:
+                                ctx["team_stage_seq"] = t_seq
+                            with self._team_lock:
+                                self._team_member_ready[acc_id] = False
+                            nxt_nm = (t_it or {}).get("stage_name") or t_st.get("name", "新关卡")
+                            self.log(f"{pfx}🤝 收到房主自动换关指令 -> 退出旧房并准备跟随进入【{nxt_nm}】！")
+                            _set_prog(f"退房等:{nxt_nm}")
+                            self._exit_current_room(None, token=my_token, ctx=ctx)
+                            if not self._is_active(my_token):
+                                break
+                            with self._team_lock:
+                                self._team_members_exited.add(acc_id)
+                            wait_dl = time.time() + 45.0
+                            while self._is_active(my_token) and time.time() < wait_dl:
+                                with self._team_lock:
+                                    hr = bool(self._team_host_room_ready)
+                                    hf = bool(self._team_host_finished)
+                                if hr or hf:
+                                    break
+                                self._sleep_interruptible(0.4, my_token)
+                            if not self._is_active(my_token):
+                                break
+                            if getattr(self, "_team_host_finished", False):
+                                continue
+                            self._apply_stage_deck_for_ctx(ctx, t_st, t_it)
+                            _set_prog(f"跟房:{nxt_nm}")
+                            self._navigate_to_stage(t_st, role="member", token=my_token, ctx=ctx)
+                            place_idx = 0
+                            first_pass_done = False
+                            repair_state.clear()
+                            _reset_battle_fire_lock()
+                            has_entered_battle = False
+                            last_stage_scan_ts = 0.0
+                            continue
+
                     hwnd = self._ctx_hwnd(ctx)
                     cap = self._ctx_cap(ctx)
                     if not hwnd or not user32.IsWindow(hwnd):
@@ -6988,6 +10049,45 @@ class MeishiBotGUI:
                         if not self._is_active(my_token):
                             break
                         if screen is not None:
+                            # -2. 掉线自动检测与重启重登（覆盖【账号在其他地点登录】【与服务器断开连接】等弹窗）：
+                            #     模板(stage_disconnect.png)每次 ~5ms 秒检；屏幕中央离线中文 OCR 仅在空闲/卡顿/未见火苗时每 12s 抽检，正常战斗 0 开销！
+                            if self.config.get("auto_reopen_on_disconnect", True):
+                                allow_disc_ocr = (
+                                    (now_mono - last_disconnect_ocr_ts >= 12.0)
+                                    and (
+                                        (not actively_placing)
+                                        or (not battle_fire_locked)
+                                        or (now_mono - last_place_ok_ts >= 10.0)
+                                        or (self._read_fire_fast(ctx=ctx) is None)
+                                    )
+                                )
+                                if allow_disc_ocr:
+                                    last_disconnect_ocr_ts = now_mono
+                                is_disc, disc_reason = self._detect_disconnect_popup(
+                                    screen, cur_deck_name=cur_deck_name, allow_ocr=allow_disc_ocr
+                                )
+                                if is_disc and self._is_active(my_token):
+                                    if is_team and role == "member":
+                                        with self._team_lock:
+                                            self._team_member_ready[acc_id] = False
+                                    _set_prog("掉线重开")
+                                    self._exec_disconnect_reopen_and_relogin(
+                                        acc=(ctx.get("acc") if ctx else None),
+                                        old_hwnd=hwnd,
+                                        token=my_token,
+                                        ctx=ctx,
+                                        reason=disc_reason,
+                                    )
+                                    place_idx = 0
+                                    first_pass_done = False
+                                    repair_state.clear()
+                                    _reset_battle_fire_lock()
+                                    has_entered_battle = False
+                                    last_stage_scan_ts = 0.0
+                                    last_disconnect_ocr_ts = time.perf_counter()
+                                    last_place_ok_ts = time.perf_counter()
+                                    continue
+
                             # -1. 若勾选掉线自动重登且录入了登录页模板 (stage_login.png)，自动填账密重登（20s 冷却防刷屏）
                             if self.config.get("auto_login_on_bot", False) and (now_mono - last_auto_login_ts >= 20.0):
                                 tpl_login = os.path.join(TEMPLATE_DIR, "stage_login.png")
@@ -7069,6 +10169,7 @@ class MeishiBotGUI:
                                 first_pass_done = False
                                 repair_state.clear()
                                 _reset_battle_fire_lock()
+                                has_entered_battle = False
                                 last_stage_scan_ts = 0.0
                                 self._sleep_interruptible(2.0, my_token)
                                 if self._is_active(my_token):
@@ -7112,6 +10213,14 @@ class MeishiBotGUI:
                                         self._refresh_clear_count_ui(),
                                     ))
                                     break
+                                # 若房主已切到下一关，队员立刻停止在旧房点【准备】，回到循环顶部执行退房跟进！
+                                if self.config.get("team_follow_host_plan", True):
+                                    with self._team_lock:
+                                        pending_seq = int(getattr(self, "_team_stage_seq", 0))
+                                    if pending_seq > int((ctx or {}).get("team_stage_seq", 0)):
+                                        has_entered_battle = False
+                                        last_stage_scan_ts = 0.0
+                                        continue
                                 # 队员优先匹配专属【准备】按钮 (stage_ready.png)，未截时回退到 stage_select.png
                                 clicked_ready = False
                                 if os.path.exists(tpl_ready):
@@ -7224,15 +10333,39 @@ class MeishiBotGUI:
                             self._sleep_interruptible(0.12, my_token)
                             continue
 
-                        step = active_steps[place_idx % len(active_steps)]
+                        # 移动板块延后重试队列：当某步板块暂漂走/锚点未锁定时不阻塞后续步骤，先放其他格，每 0.35s 顺手插队补种！
+                        moving_mode = bool(opts.get("moving_tiles_mode", False))
+                        now_m_pick = time.perf_counter()
+                        # 清理超过 30 秒仍无法落地的延后步骤，防死循环
+                        while deferred_queue and (now_m_pick - deferred_queue[0]["first_ts"] > 30.0):
+                            expired = deferred_queue.pop(0)
+                            self.log(f"{pfx}⚠ 延后步骤 #{expired['orig_no']}【{expired['step'].get('card_name', '')}】超过 30s 仍未落地，已跳过。")
+                        is_deferred = False
+                        def_entry = None
+                        if deferred_queue and (
+                            place_idx >= len(active_steps) or now_m_pick >= deferred_queue[0]["next_try"]
+                        ):
+                            def_entry = deferred_queue[0]
+                            step = def_entry["step"]
+                            step_no = def_entry["orig_no"]
+                            is_deferred = True
+                        elif place_idx >= len(active_steps):
+                            first_pass_done = True
+                            if not loop_mode:
+                                _set_prog("布阵完成✓", "🎉 本轮布阵已完成，监测继续/结算中...")
+                                self.log(f"{pfx}🎉 本轮全部 {len(active_steps)} 步布阵已完成！正在后台监测【继续战斗】与【战斗结束】...")
+                            self._sleep_interruptible(0.2, my_token)
+                            continue
+                        else:
+                            step = active_steps[place_idx]
+                            step_no = place_idx + 1
                         cname = step.get("card_name", "")
                         card = self._ctx_card(cname, ctx)
                         card_cost = 0 if ("铲" in cname) else (int(card.get("cost", 0)) if card else 0)
                         fire_roi = self._ctx_fire_roi(ctx)
-                        step_no = (place_idx % len(active_steps)) + 1
                         _set_prog(
-                            f"{step_no}/{len(active_steps)}[{cname}]",
-                            f"▶ 正在执行：第 {step_no}/{len(active_steps)} 步【{cname}】",
+                            f"{'🛸' if is_deferred else ''}{step_no}/{len(active_steps)}[{cname}]",
+                            f"▶ 正在执行：{'[移动补种] ' if is_deferred else ''}第 {step_no}/{len(active_steps)} 步【{cname}】",
                         )
 
                         # (a) 1ms 局部 ROI 读取火苗（不在战斗界面或火苗不足时原地等待）
@@ -7285,14 +10418,36 @@ class MeishiBotGUI:
                             self._sleep_interruptible(0.10, my_token)
                             continue
                         if res_status != "ok":
+                            # 移动板块锚点暂未锁定 OR 开启移动地块模式且 2 次落不下 -> 放入延后队列，绝不卡死后续步骤！
+                            use_defer = bool(moving_mode or step.get("anchor_id"))
+                            if res_status == "anchor_miss" or (use_defer and res_status == "bounced" and (is_deferred or bounce_count >= 1)):
+                                if is_deferred and def_entry is not None:
+                                    deferred_queue.pop(0)
+                                    def_entry["next_try"] = time.perf_counter() + 0.38
+                                    deferred_queue.append(def_entry)
+                                else:
+                                    deferred_queue.append({
+                                        "step": step,
+                                        "orig_no": step_no,
+                                        "first_ts": time.perf_counter(),
+                                        "next_try": time.perf_counter() + 0.40,
+                                    })
+                                    self.log(f"{pfx}🛸 第 {step_no} 步【{cname}】板块暂未到位，已转入延后队列先种后续格！")
+                                    bounce_count = 0
+                                    place_idx += 1
+                                self._sleep_interruptible(0.15, my_token)
+                                continue
                             if res_status == "bounced":
                                 bounce_count += 1
                                 # 若卡片明明就绪(非CD、火也够)却连续 5 次落不下去退回卡槽，说明该格已被占用/已种过，自动跳过防卡死！
                                 if bounce_count >= 5:
-                                    self.log(f"{pfx}⚠ 第 {place_idx+1} 步【{cname}】连续 5 次就绪退卡(该格可能已被占用)，自动进入下一步防卡死！")
+                                    self.log(f"{pfx}⚠ 第 {step_no} 步【{cname}】连续 5 次就绪退卡(该格可能已被占用)，自动进入下一步防卡死！")
                                     bounce_count = 0
-                                    place_idx += 1
-                                    if place_idx >= len(active_steps) and not first_pass_done:
+                                    if is_deferred and deferred_queue:
+                                        deferred_queue.pop(0)
+                                    else:
+                                        place_idx += 1
+                                    if place_idx >= len(active_steps) and not deferred_queue and not first_pass_done:
                                         first_pass_done = True
                                     self._sleep_interruptible(0.25, my_token)
                                     continue
@@ -7304,13 +10459,18 @@ class MeishiBotGUI:
                                 cd_info = (ctx.get("last_cd_info", "") if ctx else "")
                                 cd_suffix = f" {cd_info}" if (res_status == "cd" and cd_info) else ""
                                 why = f"卡槽仍在冷却CD中{cd_suffix}" if res_status == "cd" else f"卡片退回卡槽({bounce_count}/5)"
-                                self.log(f"{pfx}⏳ 第 {place_idx+1} 步【{cname}】暂未放下({why})，等待重试...")
+                                self.log(f"{pfx}⏳ 第 {step_no} 步【{cname}】暂未放下({why})，等待重试...")
                             self._sleep_interruptible(0.22, my_token)
                             continue
 
                         bounce_count = 0
-                        place_idx += 1
-                        if place_idx >= len(active_steps) and not first_pass_done:
+                        last_place_ok_ts = time.perf_counter()
+                        if is_deferred and deferred_queue:
+                            deferred_queue.pop(0)
+                            self.log(f"{pfx}✅ 延后移动格 #{step_no}【{cname}】已成功补种到位！")
+                        else:
+                            place_idx += 1
+                        if place_idx >= len(active_steps) and not deferred_queue and not first_pass_done:
                             first_pass_done = True
                             if not loop_mode:
                                 _set_prog("布阵完成✓", "🎉 本轮布阵已完成，监测继续/结算中...")
@@ -7416,8 +10576,10 @@ class MeishiBotGUI:
 
     def _on_new_version_found(self, manifest: dict, src_name: str):
         remote_ver = str(manifest.get("version", "")).strip()
-        if hasattr(self, "btn_update"):
+        self._update_badge_ver = remote_ver
+        if self._widget_alive(getattr(self, "btn_update", None)):
             self.btn_update.config(text=f"🆕v{remote_ver}", width=max(7, len(remote_ver) + 3))
+        self._refresh_settings_badge()
         self.log(f"🆕 发现新版本 v{remote_ver}（当前 v{APP_VERSION}，检测线路：{src_name}）！")
         self._show_update_dialog(manifest, src_name)
 
