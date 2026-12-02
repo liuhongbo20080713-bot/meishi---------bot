@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 2.1.1 (Flash) - FCBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.1.0 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -19,19 +19,23 @@ import copy
 import ctypes
 from ctypes import wintypes
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import tkinter as tk
+from tkinter import font as tkfont
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -144,7 +148,11 @@ user32.SetWindowPos.restype = wintypes.BOOL
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.IsIconic.restype = wintypes.BOOL
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 # 固定本机用户数据目录：以后无论更新/解压到哪个新版本文件夹，都会自动无缝继承所有卡组、模板、火苗字形与账号！
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "MeishiBotData")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -323,11 +331,320 @@ def _is_card_overlay(card: dict) -> bool:
         return bool(card["overlay"])
     return "蜜糖" in (card.get("name") or "")
 
-# ==================== 1.5 内置护眼多套现代 UI 皮肤（零额外依赖） ====================
-THEME_ORDER = ["dark", "warm", "mist"]
+# ==================== 1.5 内置护眼多套现代 UI 皮肤（10 套配色含 Antigravity 星轨猫猫 + 4x 抗锯齿圆角） ====================
+_STAR_ORBIT_CAT_WEBP_B64 = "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"
+_STAR_ORBIT_HERO_WEBP_B64 = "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"
+_STAR_ORBIT_PIL_CACHE = {}
+
+
+def _get_star_orbit_sprite(key: str):
+    if key in _STAR_ORBIT_PIL_CACHE:
+        return _STAR_ORBIT_PIL_CACHE[key]
+    raw_b64 = _STAR_ORBIT_CAT_WEBP_B64 if key == "cat" else _STAR_ORBIT_HERO_WEBP_B64
+    try:
+        im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
+        _STAR_ORBIT_PIL_CACHE[key] = im
+        return im
+    except Exception:
+        return None
+
+
+def _draw_four_point_star(draw, cx: float, cy: float, r_out: float, r_in: float, fill):
+    pts = [
+        (cx, cy - r_out),
+        (cx + r_in, cy - r_in),
+        (cx + r_out, cy),
+        (cx + r_in, cy + r_in),
+        (cx, cy + r_out),
+        (cx - r_in, cy + r_in),
+        (cx - r_out, cy),
+        (cx - r_in, cy - r_in),
+    ]
+    draw.polygon(pts, fill=fill)
+
+
+THEME_ORDER = [
+    "star_orbit",
+    "antigravity_dark",
+    "antigravity_light",
+    "gemini_dark",
+    "gemini_light",
+    "dark",
+    "warm",
+    "mist",
+    "matcha",
+    "sakura",
+]
 UI_THEMES = {
+    "star_orbit": {
+        "label": "✦ 星轨猫猫",
+        "is_dark": True,
+        "star_orbit_fx": True,
+        "bg": "#100f25",
+        "card": "#181638",
+        "border": "#443f7a",
+        "fg": "#f2ecff",
+        "muted": "#a8a0d8",
+        "accent": "#8f8be8",
+        "accent_hover": "#a6a2f2",
+        "accent_fg": "#ffffff",
+        "gold": "#edd5a2",
+        "pink": "#e896dc",
+        "cyan": "#98e0f5",
+        "btn_bg": "#242154",
+        "btn_hover": "#342f70",
+        "btn_fg": "#f2ecff",
+        "input_bg": "#13112d",
+        "input_fg": "#f6f2ff",
+        "input_border": "#585199",
+        "tab_bg": "#14132e",
+        "tab_sel_bg": "#3c357c",
+        "tab_sel_border": "#edd5a2",
+        "tab_sel_fg": "#fff6e0",
+        "tab_fg": "#a8a0d8",
+        "th_bg": "#211e4c",
+        "th_fg": "#f4e6c6",
+        "row_odd": "#161433",
+        "row_even": "#1d1a42",
+        "row_sel": "#494096",
+        "row_sel_fg": "#fff8e8",
+        "canvas_bg": "#0c0b1e",
+        "log_bg": "#110f28",
+        "log_fg": "#e6e0ff",
+        "log_ts": "#8a82ba",
+        "log_ok": "#6ee7b7",
+        "log_fire": "#f4dca8",
+        "log_warn": "#f497c2",
+        "log_trophy": "#98e0f5",
+        "log_info": "#b8b4f8",
+        "fps_fg": "#98e0f5",
+        "hwnd_fg": "#edd5a2",
+        "fire_fg": "#f4dca8",
+        "clear_fg": "#98e0f5",
+        "prog_fg": "#e896dc",
+        "tip_fg": "#edd5a2",
+        "hero_fg": "#f4dca8",
+        "start_bg": "#2a9d74",
+        "stop_bg": "#d94b78",
+        "stealth_bg": "#6b63d6",
+        "stealth_on_bg": "#e08448",
+        "qbtn_bg": "#242154",
+        "qbtn_fg": "#f2ecff",
+        "caption_bgr": 0x00250F10,
+        "caption_text_bgr": 0x00A2D5ED,
+    },
+    "antigravity_dark": {
+        "label": "🚀 AGY 暗夜",
+        "is_dark": True,
+        "bg": "#0e0f12",
+        "card": "#16181d",
+        "border": "#272a33",
+        "fg": "#eceef4",
+        "muted": "#8b90a0",
+        "accent": "#5b8cff",
+        "accent_hover": "#769fff",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#20232b",
+        "btn_hover": "#2b2f3a",
+        "btn_fg": "#eceef4",
+        "input_bg": "#111217",
+        "input_fg": "#f3f5fa",
+        "input_border": "#2f3340",
+        "tab_bg": "#121318",
+        "tab_sel_bg": "#242834",
+        "tab_sel_border": "#3c455c",
+        "tab_sel_fg": "#f3f6ff",
+        "tab_fg": "#8b90a0",
+        "th_bg": "#1d2028",
+        "th_fg": "#d7dbe6",
+        "row_odd": "#15171c",
+        "row_even": "#1a1d24",
+        "row_sel": "#2a4585",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#090a0d",
+        "log_bg": "#0c0d11",
+        "log_fg": "#d6dae6",
+        "log_ts": "#6e7485",
+        "log_ok": "#34d399",
+        "log_fire": "#fbbf24",
+        "log_warn": "#fb7185",
+        "log_trophy": "#60a5fa",
+        "log_info": "#93b4ff",
+        "fps_fg": "#34d399",
+        "hwnd_fg": "#7aa2ff",
+        "fire_fg": "#fbbf24",
+        "clear_fg": "#67e8f9",
+        "prog_fg": "#f59e0b",
+        "tip_fg": "#34d399",
+        "hero_fg": "#fbbf24",
+        "start_bg": "#1f9d68",
+        "stop_bg": "#dc3d4b",
+        "stealth_bg": "#6366f1",
+        "stealth_on_bg": "#ea7b1c",
+        "qbtn_bg": "#20232b",
+        "qbtn_fg": "#eceef4",
+        "caption_bgr": 0x00120F0E,
+        "caption_text_bgr": 0x00F4EEEC,
+    },
+    "antigravity_light": {
+        "label": "🪐 AGY 极昼",
+        "is_dark": False,
+        "bg": "#f3f4f7",
+        "card": "#ffffff",
+        "border": "#e1e4ec",
+        "fg": "#181a20",
+        "muted": "#666d7e",
+        "accent": "#3b6ef6",
+        "accent_hover": "#2858db",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#eef0f5",
+        "btn_hover": "#e1e6f0",
+        "btn_fg": "#181a20",
+        "input_bg": "#f8f9fb",
+        "input_fg": "#181a20",
+        "input_border": "#d4d9e4",
+        "tab_bg": "#e7eaf1",
+        "tab_sel_bg": "#ffffff",
+        "tab_sel_border": "#cfd5e2",
+        "tab_sel_fg": "#181a20",
+        "tab_fg": "#5c6375",
+        "th_bg": "#f1f3f8",
+        "th_fg": "#2c3140",
+        "row_odd": "#ffffff",
+        "row_even": "#f7f8fb",
+        "row_sel": "#3b6ef6",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#15171c",
+        "log_bg": "#14161b",
+        "log_fg": "#dce0ea",
+        "log_ts": "#848b9c",
+        "log_ok": "#34d399",
+        "log_fire": "#fbbf24",
+        "log_warn": "#fb7185",
+        "log_trophy": "#60a5fa",
+        "log_info": "#93b4ff",
+        "fps_fg": "#15803d",
+        "hwnd_fg": "#2f61e8",
+        "fire_fg": "#d95f02",
+        "clear_fg": "#2563eb",
+        "prog_fg": "#d95f02",
+        "tip_fg": "#15803d",
+        "hero_fg": "#d97706",
+        "start_bg": "#16a34a",
+        "stop_bg": "#dc2626",
+        "stealth_bg": "#5b5fc7",
+        "stealth_on_bg": "#ea580c",
+        "qbtn_bg": "#eef0f5",
+        "qbtn_fg": "#181a20",
+        "caption_bgr": 0x00F7F4F3,
+        "caption_text_bgr": 0x00201A18,
+    },
+    "gemini_dark": {
+        "label": "✨ Gemini 夜",
+        "is_dark": True,
+        "bg": "#131314",
+        "card": "#1e1f20",
+        "border": "#333538",
+        "fg": "#e3e3e3",
+        "muted": "#9aa0a6",
+        "accent": "#4f8ef7",
+        "accent_hover": "#6ea2fa",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#282a2c",
+        "btn_hover": "#35383c",
+        "btn_fg": "#e3e3e3",
+        "input_bg": "#171819",
+        "input_fg": "#f1f3f4",
+        "input_border": "#3c4043",
+        "tab_bg": "#17181a",
+        "tab_sel_bg": "#2b4270",
+        "tab_sel_fg": "#d2e3fc",
+        "tab_fg": "#9aa0a6",
+        "th_bg": "#25272a",
+        "th_fg": "#d8dce2",
+        "row_odd": "#1b1c1e",
+        "row_even": "#212326",
+        "row_sel": "#2a477a",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#0e0f10",
+        "log_bg": "#111214",
+        "log_fg": "#d2d6dc",
+        "log_ts": "#7c838d",
+        "log_ok": "#5cdb95",
+        "log_fire": "#fbbc04",
+        "log_warn": "#f28b82",
+        "log_trophy": "#8ab4f8",
+        "log_info": "#aecbfa",
+        "fps_fg": "#5cdb95",
+        "hwnd_fg": "#8ab4f8",
+        "fire_fg": "#fbbc04",
+        "clear_fg": "#78d9ec",
+        "prog_fg": "#f6ad55",
+        "tip_fg": "#81c995",
+        "hero_fg": "#fbbc04",
+        "start_bg": "#1e8e3e",
+        "stop_bg": "#d93025",
+        "stealth_bg": "#5e6ad2",
+        "stealth_on_bg": "#e37400",
+        "qbtn_bg": "#282a2c",
+        "qbtn_fg": "#e3e3e3",
+        "caption_bgr": 0x00141313,
+        "caption_text_bgr": 0x00E3E3E3,
+    },
+    "gemini_light": {
+        "label": "☁ Gemini 晨",
+        "is_dark": False,
+        "bg": "#f0f4f9",
+        "card": "#ffffff",
+        "border": "#d7e0ec",
+        "fg": "#1f1f1f",
+        "muted": "#5f6368",
+        "accent": "#1a73e8",
+        "accent_hover": "#1557b0",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#e8eef7",
+        "btn_hover": "#d3e3fd",
+        "btn_fg": "#1f1f1f",
+        "input_bg": "#f8fafd",
+        "input_fg": "#1f1f1f",
+        "input_border": "#c7d3e3",
+        "tab_bg": "#e4ebf5",
+        "tab_sel_bg": "#1a73e8",
+        "tab_sel_fg": "#ffffff",
+        "tab_fg": "#444746",
+        "th_bg": "#edf2fa",
+        "th_fg": "#2b303a",
+        "row_odd": "#ffffff",
+        "row_even": "#f6f9fe",
+        "row_sel": "#1a73e8",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#181b20",
+        "log_bg": "#171a20",
+        "log_fg": "#dce2ec",
+        "log_ts": "#8f98a8",
+        "log_ok": "#5cdb95",
+        "log_fire": "#fbbc04",
+        "log_warn": "#f6ad55",
+        "log_trophy": "#8ab4f8",
+        "log_info": "#aecbfa",
+        "fps_fg": "#188038",
+        "hwnd_fg": "#1a73e8",
+        "fire_fg": "#d95f02",
+        "clear_fg": "#1967d2",
+        "prog_fg": "#d95f02",
+        "tip_fg": "#188038",
+        "hero_fg": "#e37400",
+        "start_bg": "#188038",
+        "stop_bg": "#d93025",
+        "stealth_bg": "#5b5fc7",
+        "stealth_on_bg": "#e37400",
+        "qbtn_bg": "#e8eef7",
+        "qbtn_fg": "#1f1f1f",
+        "caption_bgr": 0x00F9F4F0,
+        "caption_text_bgr": 0x001F1F1F,
+    },
     "dark": {
-        "label": "深蓝暗夜",
+        "label": "🌙 深蓝暗夜",
         "is_dark": True,
         "bg": "#161b26",
         "card": "#1e2636",
@@ -379,7 +696,7 @@ UI_THEMES = {
         "caption_text_bgr": 0x00F0E8E2,
     },
     "warm": {
-        "label": "暖米美食",
+        "label": "🍯 暖米美食",
         "is_dark": False,
         "bg": "#f4ede3",
         "card": "#fdf8f1",
@@ -431,7 +748,7 @@ UI_THEMES = {
         "caption_text_bgr": 0x00242F3D,
     },
     "mist": {
-        "label": "雾蓝极简",
+        "label": "🧊 雾蓝极简",
         "is_dark": False,
         "bg": "#edf2f7",
         "card": "#ffffff",
@@ -482,7 +799,227 @@ UI_THEMES = {
         "caption_bgr": 0x00F7F2ED,
         "caption_text_bgr": 0x003B291E,
     },
+    "matcha": {
+        "label": "🌿 森系抹茶",
+        "is_dark": False,
+        "bg": "#eaf2ec",
+        "card": "#f9fcf9",
+        "border": "#c9dccf",
+        "fg": "#21362a",
+        "muted": "#5c7565",
+        "accent": "#2d8a56",
+        "accent_hover": "#216e43",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#dfece2",
+        "btn_hover": "#cde2d3",
+        "btn_fg": "#21362a",
+        "input_bg": "#ffffff",
+        "input_fg": "#21362a",
+        "input_border": "#b9d2c1",
+        "tab_bg": "#dceae0",
+        "tab_sel_bg": "#2d8a56",
+        "tab_sel_fg": "#ffffff",
+        "tab_fg": "#476252",
+        "th_bg": "#e2efe6",
+        "th_fg": "#294535",
+        "row_odd": "#fafdfa",
+        "row_even": "#f1f8f3",
+        "row_sel": "#2d8a56",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#18211b",
+        "log_bg": "#17201a",
+        "log_fg": "#d7e6dc",
+        "log_ts": "#8aa393",
+        "log_ok": "#6ee7b7",
+        "log_fire": "#fbbf24",
+        "log_warn": "#fb923c",
+        "log_trophy": "#5eead4",
+        "log_info": "#93c5fd",
+        "fps_fg": "#1e8449",
+        "hwnd_fg": "#0f766e",
+        "fire_fg": "#c2410c",
+        "clear_fg": "#15803d",
+        "prog_fg": "#c2410c",
+        "tip_fg": "#1e8449",
+        "hero_fg": "#d97706",
+        "start_bg": "#238636",
+        "stop_bg": "#cf222e",
+        "stealth_bg": "#4c6b58",
+        "stealth_on_bg": "#d97706",
+        "qbtn_bg": "#dfece2",
+        "qbtn_fg": "#21362a",
+        "caption_bgr": 0x00ECF2EA,
+        "caption_text_bgr": 0x002A3621,
+    },
+    "sakura": {
+        "label": "🌸 樱花奶芙",
+        "is_dark": False,
+        "bg": "#fcf0f4",
+        "card": "#fffafc",
+        "border": "#efd2dd",
+        "fg": "#3f2431",
+        "muted": "#876374",
+        "accent": "#de5488",
+        "accent_hover": "#c43b70",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#f7e2ea",
+        "btn_hover": "#f0cedb",
+        "btn_fg": "#3f2431",
+        "input_bg": "#ffffff",
+        "input_fg": "#3f2431",
+        "input_border": "#e5c2d0",
+        "tab_bg": "#f4dce5",
+        "tab_sel_bg": "#de5488",
+        "tab_sel_fg": "#ffffff",
+        "tab_fg": "#744e60",
+        "th_bg": "#f6e4eb",
+        "th_fg": "#4f2c3c",
+        "row_odd": "#fffbfc",
+        "row_even": "#fcf2f6",
+        "row_sel": "#de5488",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#241920",
+        "log_bg": "#21171d",
+        "log_fg": "#ebd8e1",
+        "log_ts": "#a68595",
+        "log_ok": "#6ee7b7",
+        "log_fire": "#fcd34d",
+        "log_warn": "#fda4af",
+        "log_trophy": "#f9a8d4",
+        "log_info": "#c4b5fd",
+        "fps_fg": "#15803d",
+        "hwnd_fg": "#be185d",
+        "fire_fg": "#d97706",
+        "clear_fg": "#9d174d",
+        "prog_fg": "#db2777",
+        "tip_fg": "#15803d",
+        "hero_fg": "#e11d48",
+        "start_bg": "#16a34a",
+        "stop_bg": "#e11d48",
+        "stealth_bg": "#8b5cf6",
+        "stealth_on_bg": "#ea580c",
+        "qbtn_bg": "#f7e2ea",
+        "qbtn_fg": "#3f2431",
+        "caption_bgr": 0x00F4F0FC,
+        "caption_text_bgr": 0x0031243F,
+    },
+    "cyber": {
+        "label": "🌌 赛博紫夜",
+        "is_dark": True,
+        "bg": "#131022",
+        "card": "#1c1733",
+        "border": "#362d5c",
+        "fg": "#ede9fe",
+        "muted": "#a79ec9",
+        "accent": "#a855f7",
+        "accent_hover": "#9333ea",
+        "accent_fg": "#ffffff",
+        "btn_bg": "#292247",
+        "btn_hover": "#382f61",
+        "btn_fg": "#ede9fe",
+        "input_bg": "#120e21",
+        "input_fg": "#f5f3ff",
+        "input_border": "#443873",
+        "tab_bg": "#18132c",
+        "tab_sel_bg": "#7c3aed",
+        "tab_sel_fg": "#ffffff",
+        "tab_fg": "#a79ec9",
+        "th_bg": "#251e42",
+        "th_fg": "#ddd6fe",
+        "row_odd": "#18132b",
+        "row_even": "#201a38",
+        "row_sel": "#7c3aed",
+        "row_sel_fg": "#ffffff",
+        "canvas_bg": "#0c0917",
+        "log_bg": "#0e0b1a",
+        "log_fg": "#ddd6fe",
+        "log_ts": "#7e73a8",
+        "log_ok": "#34d399",
+        "log_fire": "#fbbf24",
+        "log_warn": "#fb7185",
+        "log_trophy": "#38bdf8",
+        "log_info": "#c084fc",
+        "fps_fg": "#34d399",
+        "hwnd_fg": "#c084fc",
+        "fire_fg": "#fbbf24",
+        "clear_fg": "#38bdf8",
+        "prog_fg": "#f472b6",
+        "tip_fg": "#34d399",
+        "hero_fg": "#fbbf24",
+        "start_bg": "#10b981",
+        "stop_bg": "#e11d48",
+        "stealth_bg": "#6366f1",
+        "stealth_on_bg": "#f97316",
+        "qbtn_bg": "#292247",
+        "qbtn_fg": "#ede9fe",
+        "caption_bgr": 0x00221013,
+        "caption_text_bgr": 0x00FEE9ED,
+    },
 }
+
+
+def _hex_to_rgb(hx: str):
+    hx = (hx or "#000000").lstrip("#")
+    if len(hx) == 3:
+        hx = "".join(c * 2 for c in hx)
+    try:
+        return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+    except Exception:
+        return (40, 48, 64)
+
+
+def _blend_hex(c1: str, c2: str, t: float) -> str:
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    t = max(0.0, min(1.0, float(t)))
+    r = int(round(r1 + (r2 - r1) * t))
+    g = int(round(g1 + (g2 - g1) * t))
+    b = int(round(b1 + (b2 - b1) * t))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _make_rounded_rect_pil(
+    w: int,
+    h: int,
+    radius: int,
+    fill: str,
+    outline: str = None,
+    outline_w: int = 1,
+    bg_outer: str = None,
+    scale: int = 4,
+) -> Image.Image:
+    """用 4 倍超采样 PIL 绘制高清无锯齿圆角矩形，可无缝嵌入 tkinter Canvas 或 ttk 9-slice 元素"""
+    w = max(8, int(w))
+    h = max(8, int(h))
+    S = max(2, int(scale))
+    W, H = w * S, h * S
+    rad = max(0, min(int(radius) * S, min(W, H) // 2 - S))
+    outer = bg_outer if bg_outer else (0, 0, 0, 0)
+    im = Image.new("RGBA", (W, H), outer)
+    d = ImageDraw.Draw(im)
+    inset = max(1, S // 2)
+    bw = max(1, int(outline_w) * S) if outline else 0
+    d.rounded_rectangle(
+        [inset, inset, W - inset - 1, H - inset - 1],
+        radius=rad,
+        fill=fill,
+        outline=outline if outline else None,
+        width=bw,
+    )
+    return im.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def _make_rounded_ttk_elements(theme: dict):
+    """生成 4x 超采样圆角九宫格贴图，让全程序 60+ 个 ttk.Button / ttk.Entry 瞬间升级为现代圆角质感！"""
+    card = theme["card"]
+    return {
+        "btn_norm": _make_rounded_rect_pil(38, 28, 8, theme["btn_bg"], theme["border"], 1, bg_outer=card),
+        "btn_hover": _make_rounded_rect_pil(38, 28, 8, theme["btn_hover"], theme["accent"], 1, bg_outer=card),
+        "btn_press": _make_rounded_rect_pil(38, 28, 8, theme["accent"], theme["accent"], 1, bg_outer=card),
+        "btn_dis": _make_rounded_rect_pil(38, 28, 8, theme["card"], theme["border"], 1, bg_outer=card),
+        "ent_norm": _make_rounded_rect_pil(38, 26, 7, theme["input_bg"], theme["input_border"], 1, bg_outer=card),
+        "ent_focus": _make_rounded_rect_pil(38, 26, 7, theme["input_bg"], theme["accent"], 1, bg_outer=card),
+    }
 
 
 def _make_modern_indicators(theme: dict, sz: int = 20):
@@ -542,14 +1079,92 @@ def _make_modern_indicators(theme: dict, sz: int = 20):
     }
 
 
+def _make_app_icon_pil(theme: dict = None, sz: int = 256) -> Image.Image:
+    """绘制高清星轨宝石程序图标（丝绒深空靛蓝底 + 香槟金圆角框 + 中央主星 + 粉/冰蓝辅星 + 环绕微光星尘）"""
+    # 始终以经典的星轨深空 + 香槟金配色作为专属程序图标，任意缩放尺寸都锐利通透
+    S = 4 if sz <= 64 else 2
+    W = sz * S
+    im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    bg = "#110f28"
+    bg_inner = "#19163d"
+    gold = "#edd5a2"
+    gold_core = "#fff6de"
+    lav = "#8f8be8"
+    pink = "#eb96df"
+    cyan = "#98e0f5"
+
+    pad = max(2, int(round(W * 0.045)))
+    rad = int(round(W * 0.27))
+    bw = max(3, int(round(W * 0.058)))
+    # 外圆角宝石底 + 香槟金边框
+    d.rounded_rectangle([pad, pad, W - pad - 1, W - pad - 1], radius=rad, fill=bg, outline=gold, width=bw)
+    # 内部极细星空紫微光内环
+    in_pad = pad + bw + max(2, int(round(W * 0.025)))
+    in_rad = max(4, rad - bw)
+    d.rounded_rectangle(
+        [in_pad, in_pad, W - in_pad - 1, W - in_pad - 1],
+        radius=in_rad,
+        fill=bg_inner,
+        outline=lav,
+        width=max(1, int(round(W * 0.012))),
+    )
+
+    # 点缀微光星尘圆点（金 / 粉 / 冰蓝 / 紫，错落分布于四角）
+    for rx, ry, rr, col in (
+        (0.24, 0.25, 0.024, gold),
+        (0.35, 0.19, 0.014, cyan),
+        (0.81, 0.44, 0.016, gold),
+        (0.75, 0.77, 0.024, gold),
+        (0.65, 0.82, 0.014, pink),
+        (0.20, 0.56, 0.016, lav),
+        (0.41, 0.81, 0.015, cyan),
+        (0.61, 0.20, 0.015, lav),
+    ):
+        cx, cy, r = W * rx, W * ry, max(1.5, W * rr)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+
+    # 右上角星云粉四角星 + 左下角冰蓝四角星 + 左上/右下迷你星（全部干净居中在内环之内，绝不碰边）
+    _draw_four_point_star(d, W * 0.715, W * 0.295, W * 0.098, W * 0.031, pink)
+    _draw_four_point_star(d, W * 0.285, W * 0.715, W * 0.086, W * 0.027, cyan)
+    _draw_four_point_star(d, W * 0.275, W * 0.345, W * 0.052, W * 0.016, gold)
+    _draw_four_point_star(d, W * 0.725, W * 0.665, W * 0.054, W * 0.017, lav)
+
+    # 中央香槟金大四角主星 + 暖白高光星核
+    _draw_four_point_star(d, W * 0.50, W * 0.50, W * 0.295, W * 0.088, gold)
+    _draw_four_point_star(d, W * 0.50, W * 0.50, W * 0.145, W * 0.044, gold_core)
+
+    return im.resize((sz, sz), Image.Resampling.LANCZOS)
+
+
+def _ensure_app_icon_ico(target_path: str = None) -> str:
+    """生成多尺寸高清 Windows .ico 文件（16~256px），让任务栏/Alt+Tab/标题栏全部显示清晰星轨图标"""
+    ico_path = target_path or os.path.join(DATA_DIR, "app_icon.ico")
+    try:
+        os.makedirs(os.path.dirname(ico_path), exist_ok=True)
+        base_256 = _make_app_icon_pil(sz=256)
+        base_256.save(
+            ico_path,
+            format="ICO",
+            sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+        )
+        return ico_path
+    except Exception:
+        return ico_path if os.path.isfile(ico_path) else ""
+
+
 def apply_win11_titlebar(tk_win, theme: dict):
-    """同步 Windows 10/11 沉浸式暗色/彩色标题栏（不兼容的系统自动安全忽略）"""
+    """同步 Windows 10/11 沉浸式暗色/彩色标题栏与原生系统大圆角（不兼容的系统自动安全忽略）"""
     try:
         tk_win.update_idletasks()
         hwnd = user32.GetParent(tk_win.winfo_id()) or tk_win.winfo_id()
         dwmapi = ctypes.windll.dwmapi
         dark_val = ctypes.c_int(1 if theme.get("is_dark") else 0)
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+        corner_val = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_val), ctypes.sizeof(corner_val))
         cap_val = ctypes.c_int(int(theme.get("caption_bgr", 0x00261B16)))
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap_val), ctypes.sizeof(cap_val))
         txt_val = ctypes.c_int(int(theme.get("caption_text_bgr", 0x00F0E8E2)))
@@ -1918,6 +2533,7 @@ def _default_stage_catalog() -> dict:
 
 
 DISCONNECT_KEYWORDS = (
+    # 游戏内掉线 / 顶号 / 服务器断开弹窗
     "其他地点登录",
     "其他地方登录",
     "异地登录",
@@ -1942,7 +2558,70 @@ DISCONNECT_KEYWORDS = (
     "通信异常",
     "加载失败",
     "页面崩溃",
+    # 浏览器（FFBrowser / Chromium）断网报错页兜底识别（全部按小写比对）
+    "无法访问此网站",
+    "未连接到互联网",
+    "无网络连接",
+    "网络连接已断开",
+    "无法连接到互联网",
+    "检查网络连接",
+    "连接已重置",
+    "连接被重置",
+    "网页无法正常运作",
+    "找不到服务器",
+    "域名解析失败",
+    "已离线",
+    "err_internet",
+    "err_name_not_resolved",
+    "err_connection",
+    "err_timed_out",
+    "err_network",
+    "dns_probe",
 )
+
+
+def check_game_network_online(login_url: str = "", timeout: float = 3.0) -> bool:
+    """
+    轻量级游戏网络连通性检测（用于断网等待恢复）：
+    1) 优先直接与 7k7k 游戏域名建立极速 TCP 握手（~40ms，不拉取大流量）；
+    2) 若处于仅放行 HTTP 代理的网络环境，自动回退做一次轻量 HEAD 请求确认。
+    """
+    url = (login_url or "").strip() or DEFAULT_LOGIN_URL
+    host = "www.7k7k.com"
+    try:
+        parsed = urllib.parse.urlparse(url if "://" in url else f"https://{url}")
+        if parsed.hostname:
+            host = parsed.hostname
+    except Exception:
+        pass
+
+    probe_targets = [(host, 443), (host, 80)]
+    if host != "www.7k7k.com":
+        probe_targets.append(("www.7k7k.com", 443))
+
+    for h, port in probe_targets:
+        try:
+            with socket.create_connection((h, port), timeout=timeout):
+                return True
+        except Exception:
+            continue
+
+    # 代理环境兜底：走 urllib HEAD 请求探测
+    try:
+        req = urllib.request.Request(
+            url if "://" in url else f"https://{url}",
+            method="HEAD",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=max(3.0, timeout)) as resp:
+            if 100 <= int(getattr(resp, "status", 200)) < 600:
+                return True
+    except urllib.error.HTTPError:
+        # 能收到 HTTP 状态码（如 403/405）本身就说明网络已连通服务器
+        return True
+    except Exception:
+        pass
+    return False
 
 
 def ocr_read_text_winrt(pil_img: Image.Image, timeout: float = 5.0) -> str:
@@ -2153,11 +2832,651 @@ def build_default_config():
         "stage_plan_enabled": False,
         "selected_stage_id": "",
         "team_follow_host_plan": True,
+        "ui_animations": True,
+        "lock_game_aspect": True,
+        "stage_avg_sec": {},
     }
 
 
+class RoundedPillButton(tk.Canvas):
+    """4 倍超采样抗锯齿现代圆角/胶囊按钮（完全兼容 tk.Button 的 configure/config API）"""
+
+    def __init__(
+        self,
+        parent,
+        text: str = "",
+        bg: str = "#283347",
+        fg: str = "#ffffff",
+        activebackground: str = None,
+        activeforeground: str = None,
+        font=("Microsoft YaHei", 9, "bold"),
+        padx: int = 12,
+        pady: int = 4,
+        radius: int = 10,
+        parent_bg: str = None,
+        border_color: str = None,
+        command=None,
+        **_ignored,
+    ):
+        self._text = str(text)
+        self._bg = bg or "#283347"
+        self._fg = fg or "#ffffff"
+        self._hover_bg = activebackground
+        self._hover_fg = activeforeground
+        self._font_spec = font
+        self._padx = int(padx)
+        self._pady = int(pady)
+        self._radius = int(radius)
+        self._parent_bg = parent_bg or "#1e2636"
+        self._border_color = border_color
+        self._command = command
+        self._hovered = False
+        self._pressed = False
+        self._photo = None
+        super().__init__(parent, bd=0, highlightthickness=0, cursor="hand2", bg=self._parent_bg)
+        self._recalc_size_and_redraw()
+
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _effective_hover_bg(self) -> str:
+        if self._hover_bg and self._hover_bg.lower() != self._bg.lower():
+            return self._hover_bg
+        r, g, b = _hex_to_rgb(self._bg)
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        return _blend_hex(self._bg, "#ffffff" if luma < 150 else "#000000", 0.14)
+
+    def _effective_press_bg(self) -> str:
+        return _blend_hex(self._bg, "#000000", 0.18)
+
+    def _recalc_size_and_redraw(self):
+        try:
+            f = tkfont.Font(font=self._font_spec)
+            tw = f.measure(self._text)
+            th = f.metrics("linespace")
+        except Exception:
+            tw = max(40, len(self._text) * 10)
+            th = 18
+        w = max(56, tw + self._padx * 2 + 4)
+        h = max(26, th + self._pady * 2 + 2)
+        self._btn_w = w
+        self._btn_h = h
+        super().configure(width=w, height=h, bg=self._parent_bg)
+        self._redraw()
+
+    def _redraw(self):
+        if not self.winfo_exists():
+            return
+        w, h = getattr(self, "_btn_w", 80), getattr(self, "_btn_h", 28)
+        if self._pressed:
+            fill = self._effective_press_bg()
+            fg = self._hover_fg or self._fg
+        elif self._hovered:
+            fill = self._effective_hover_bg()
+            fg = self._hover_fg or self._fg
+        else:
+            fill = self._bg
+            fg = self._fg
+        rad = min(self._radius, h // 2)
+        pil_im = _make_rounded_rect_pil(
+            w, h, rad, fill=fill, outline=self._border_color, outline_w=1, bg_outer=self._parent_bg, scale=4
+        )
+        self._photo = ImageTk.PhotoImage(pil_im)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+        self.create_text(w // 2, h // 2, text=self._text, fill=fg, font=self._font_spec, anchor="center")
+
+    def _on_enter(self, _e):
+        self._hovered = True
+        self._redraw()
+
+    def _on_leave(self, _e):
+        self._hovered = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e):
+        self._pressed = True
+        self._redraw()
+
+    def _on_release(self, e):
+        was_pressed = self._pressed
+        self._pressed = False
+        inside = 0 <= e.x <= getattr(self, "_btn_w", 0) and 0 <= e.y <= getattr(self, "_btn_h", 0)
+        self._hovered = inside
+        self._redraw()
+        if was_pressed and inside and callable(self._command):
+            self._command()
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        if not kw:
+            return super().configure()
+        need_resize = False
+        need_redraw = False
+        if "text" in kw:
+            new_t = str(kw.pop("text"))
+            if new_t != self._text:
+                self._text = new_t
+                need_resize = True
+        if "bg" in kw:
+            self._bg = kw.pop("bg") or self._bg
+            need_redraw = True
+        if "background" in kw:
+            self._bg = kw.pop("background") or self._bg
+            need_redraw = True
+        if "fg" in kw:
+            self._fg = kw.pop("fg") or self._fg
+            need_redraw = True
+        if "foreground" in kw:
+            self._fg = kw.pop("foreground") or self._fg
+            need_redraw = True
+        if "activebackground" in kw:
+            self._hover_bg = kw.pop("activebackground")
+            need_redraw = True
+        if "activeforeground" in kw:
+            self._hover_fg = kw.pop("activeforeground")
+            need_redraw = True
+        if "parent_bg" in kw:
+            self._parent_bg = kw.pop("parent_bg") or self._parent_bg
+            super().configure(bg=self._parent_bg)
+            need_redraw = True
+        if "border_color" in kw:
+            self._border_color = kw.pop("border_color")
+            need_redraw = True
+        if "font" in kw:
+            self._font_spec = kw.pop("font")
+            need_resize = True
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "radius" in kw:
+            self._radius = int(kw.pop("radius"))
+            need_redraw = True
+        if "padx" in kw:
+            self._padx = int(kw.pop("padx"))
+            need_resize = True
+        if "pady" in kw:
+            self._pady = int(kw.pop("pady"))
+            need_resize = True
+        # 兼容忽略标准 tk.Button 的边框属性
+        for _ign in ("relief", "bd", "borderwidth", "highlightthickness"):
+            kw.pop(_ign, None)
+        if kw:
+            super().configure(**kw)
+        if need_resize:
+            self._recalc_size_and_redraw()
+        elif need_redraw:
+            self._redraw()
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key in ("bg", "background"):
+            return self._bg
+        if key in ("fg", "foreground"):
+            return self._fg
+        return super().cget(key)
+
+
+def _hex_to_colorref(hx: str) -> int:
+    r, g, b = _hex_to_rgb(hx)
+    return (b << 16) | (g << 8) | r
+
+
+class ModernDropdown(tk.Canvas):
+    """Win11 Fluent 风格圆角下拉选择框（圆角触发条 + Win11 原生大圆角阴影浮层 + 左侧高亮竖条指示器，100% 兼容 ttk.Combobox API）"""
+
+    _instances = []
+    _current_theme = UI_THEMES["star_orbit"]
+
+    def __init__(
+        self,
+        parent,
+        textvariable=None,
+        values=(),
+        width: int = 14,
+        state: str = "readonly",
+        font=("Microsoft YaHei", 9),
+        **_ignored,
+    ):
+        try:
+            _dpi = max(1.0, min(2.25, float(parent.winfo_fpixels("1i")) / 96.0))
+        except Exception:
+            _dpi = 1.25
+        self._dpi = _dpi
+        self._font_spec = font
+        self._values = [str(v) for v in (values or ())]
+        self._var = textvariable if textvariable is not None else tk.StringVar(value="")
+        self._own_var = textvariable is None
+        self._char_width = max(5, int(width))
+        self._state = state
+        self._hovered = False
+        self._popup = None
+        self._popup_open = False
+        self._last_close_ts = 0.0
+        self._photo = None
+        self._theme = dict(ModernDropdown._current_theme)
+        self._trace_id = None
+
+        try:
+            f = tkfont.Font(font=self._font_spec)
+            avg_ch = max(7, f.measure("测") * 0.62)
+            req_h = max(28, int(round(f.metrics("linespace") + 10 * _dpi)))
+        except Exception:
+            avg_ch = 9 * _dpi
+            req_h = max(28, int(round(24 * _dpi)))
+        req_w = max(int(round(66 * _dpi)), int(round(self._char_width * avg_ch + 28 * _dpi)))
+        self._req_w = req_w
+        self._req_h = req_h
+
+        super().__init__(
+            parent,
+            width=req_w,
+            height=req_h,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            bg=self._theme.get("card", "#181638"),
+        )
+        ModernDropdown._instances.append(self)
+
+        try:
+            self._trace_id = self._var.trace_add("write", lambda *_a: self._redraw_trigger())
+        except Exception:
+            self._trace_id = None
+
+        self.bind("<Configure>", lambda _e: self._redraw_trigger())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Destroy>", self._on_destroy)
+        self._redraw_trigger()
+
+    @classmethod
+    def apply_theme_all(cls, theme: dict):
+        cls._current_theme = dict(theme or UI_THEMES["star_orbit"])
+        alive = []
+        for inst in cls._instances:
+            try:
+                if inst.winfo_exists():
+                    inst.apply_theme(cls._current_theme)
+                    alive.append(inst)
+            except Exception:
+                pass
+        cls._instances = alive
+
+    def apply_theme(self, theme: dict):
+        self._theme = dict(theme or UI_THEMES["star_orbit"])
+        self._close_popup()
+        self._redraw_trigger()
+
+    def _on_destroy(self, _e=None):
+        self._close_popup()
+        if self._trace_id is not None:
+            try:
+                self._var.trace_remove("write", self._trace_id)
+            except Exception:
+                pass
+            self._trace_id = None
+
+    def get(self) -> str:
+        try:
+            return str(self._var.get())
+        except Exception:
+            return ""
+
+    def set(self, value):
+        try:
+            self._var.set("" if value is None else str(value))
+        except Exception:
+            pass
+        self._redraw_trigger()
+
+    def current(self, newindex=None):
+        if newindex is None:
+            val = self.get()
+            try:
+                return self._values.index(val)
+            except ValueError:
+                return -1
+        idx = int(newindex)
+        if 0 <= idx < len(self._values):
+            self.set(self._values[idx])
+        return idx
+
+    def __setitem__(self, key, value):
+        if key == "values":
+            self._values = [str(v) for v in (value or ())]
+            self._redraw_trigger()
+        else:
+            super().__setitem__(key, value)
+
+    def __getitem__(self, key):
+        if key == "values":
+            return tuple(self._values)
+        return super().__getitem__(key)
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        if "values" in kw:
+            self._values = [str(v) for v in (kw.pop("values") or ())]
+            self._redraw_trigger()
+        kw.pop("state", None)
+        if kw:
+            super().configure(**kw)
+
+    config = configure
+
+    def _on_enter(self, _e):
+        self._hovered = True
+        self._redraw_trigger()
+
+    def _on_leave(self, _e):
+        self._hovered = False
+        self._redraw_trigger()
+
+    def _on_click(self, _e):
+        if self._popup_open:
+            self._close_popup()
+            return
+        if time.perf_counter() - self._last_close_ts < 0.16:
+            return
+        self._open_popup()
+
+    def _redraw_trigger(self):
+        if not self.winfo_exists():
+            return
+        w = max(self._req_w, self.winfo_width())
+        h = max(self._req_h, self.winfo_height())
+        t = self._theme
+        card = t.get("card", "#181638")
+        fill = t.get("btn_hover", "#2b2f3a") if (self._hovered or self._popup_open) else t.get("input_bg", "#13112d")
+        is_star = bool(t.get("star_orbit_fx"))
+        active_bd = t.get("gold", t.get("accent", "#3b82f6")) if is_star else t.get("accent", "#3b82f6")
+        border = active_bd if (self._hovered or self._popup_open) else t.get("input_border", t.get("border", "#3c4043"))
+        fg = t.get("input_fg", t.get("fg", "#f2ecff"))
+        muted = t.get("muted", "#94a3b8")
+
+        self.configure(bg=card)
+        rad = max(7, int(round(6.5 * self._dpi)))
+        S = 4
+        W, H = w * S, h * S
+        im = Image.new("RGBA", (W, H), card)
+        d = ImageDraw.Draw(im)
+        inset = max(1, S // 2)
+        d.rounded_rectangle(
+            [inset, inset, W - inset - 1, H - inset - 1],
+            radius=min(rad * S, H // 2 - S),
+            fill=fill,
+            outline=border,
+            width=S,
+        )
+        # 右侧极简优雅小箭头 ⌄（无丑陋竖线隔断）
+        chev_cx = W - int(round(12 * self._dpi)) * S
+        chev_cy = H // 2
+        chev_r = int(round(3.6 * self._dpi)) * S
+        chev_col = active_bd if self._popup_open else muted
+        if self._popup_open:
+            pts = [(chev_cx - chev_r, chev_cy + chev_r * 0.45), (chev_cx, chev_cy - chev_r * 0.55), (chev_cx + chev_r, chev_cy + chev_r * 0.45)]
+        else:
+            pts = [(chev_cx - chev_r, chev_cy - chev_r * 0.45), (chev_cx, chev_cy + chev_r * 0.55), (chev_cx + chev_r, chev_cy - chev_r * 0.45)]
+        d.line(pts, fill=chev_col, width=max(2, int(round(1.5 * self._dpi)) * S), joint="curve")
+
+        self._photo = ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS))
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+
+        # 左对齐显示当前值，超宽自动省略号截断，绝不盖住右侧箭头
+        txt = self.get()
+        pad_l = int(round(9 * self._dpi))
+        avail_w = max(20, w - pad_l - int(round(22 * self._dpi)))
+        try:
+            f = tkfont.Font(font=self._font_spec)
+            if f.measure(txt) > avail_w and len(txt) > 1:
+                lo, hi = 1, len(txt)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if f.measure(txt[:mid] + "…") <= avail_w:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                txt = txt[:lo] + "…"
+        except Exception:
+            pass
+        self.create_text(pad_l, h // 2, text=txt, fill=fg, font=self._font_spec, anchor="w")
+
+    def _close_popup(self):
+        if self._popup is not None:
+            try:
+                self._popup.grab_release()
+            except Exception:
+                pass
+            try:
+                self._popup.destroy()
+            except Exception:
+                pass
+            self._popup = None
+        if self._popup_open:
+            self._popup_open = False
+            self._last_close_ts = time.perf_counter()
+            self._redraw_trigger()
+
+    def _open_popup(self):
+        if not self._values:
+            return
+        self._close_popup()
+        self._popup_open = True
+        self._redraw_trigger()
+
+        t = self._theme
+        dpi = self._dpi
+        is_star = bool(t.get("star_orbit_fx"))
+        pop_bg = _blend_hex(t.get("card", "#181638"), t.get("bg", "#100f25"), 0.22)
+        hov_bg = t.get("btn_hover", "#2b2f3a")
+        sel_bg = _blend_hex(hov_bg, t.get("accent", "#3b82f6"), 0.16)
+        bar_col = t.get("gold", t.get("accent", "#3b82f6")) if is_star else t.get("accent", "#3b82f6")
+        border_col = t.get("gold", t.get("border", "#3c4043")) if is_star else t.get("border", "#3c4043")
+        fg = t.get("fg", "#f2ecff")
+        muted = t.get("muted", "#94a3b8")
+
+        vals = list(self._values)
+        cur_idx = self.current()
+        max_vis = min(len(vals), 10)
+        row_h = max(30, int(round(27 * dpi)))
+        pad_x = max(6, int(round(6 * dpi)))
+        pad_y = max(6, int(round(6 * dpi)))
+        scroll_w = int(round(8 * dpi)) if len(vals) > max_vis else 0
+
+        # 按最长选项文字自动扩宽，绝不截断选项名称
+        try:
+            f = tkfont.Font(font=self._font_spec)
+            max_tw = max((f.measure(v) for v in vals), default=80)
+        except Exception:
+            max_tw = max((len(v) * 14 for v in vals), default=80)
+        trig_w = max(self._req_w, self.winfo_width())
+        pop_w = min(int(round(480 * dpi)), max(trig_w, max_tw + int(round(42 * dpi)) + scroll_w))
+        pop_h = max_vis * row_h + pad_y * 2
+
+        # 智能定位：默认紧贴下拉框下方，若靠近屏幕底部则向上展开
+        rx = self.winfo_rootx()
+        ry = self.winfo_rooty()
+        th = max(self._req_h, self.winfo_height())
+        scr_w = self.winfo_screenwidth()
+        scr_h = self.winfo_screenheight()
+        gap = max(3, int(round(3 * dpi)))
+        px = max(8, min(scr_w - pop_w - 8, rx))
+        if ry + th + gap + pop_h <= scr_h - 12:
+            py = ry + th + gap
+        else:
+            py = max(8, ry - pop_h - gap)
+
+        pop = tk.Toplevel(self.winfo_toplevel())
+        self._popup = pop
+        pop.withdraw()
+        pop.overrideredirect(True)
+        pop.configure(bg=pop_bg)
+        pop.geometry(f"{pop_w}x{pop_h}+{px}+{py}")
+
+        cv = tk.Canvas(pop, width=pop_w, height=pop_h, bg=pop_bg, bd=0, highlightthickness=0, cursor="hand2")
+        cv.pack(fill="both", expand=True)
+
+        # 预渲染圆角行高亮胶囊（普通悬停 + 选中带 Win11 经典左侧发光竖条！）
+        pill_w = pop_w - pad_x * 2 - scroll_w
+        pill_h = row_h - max(2, int(round(2 * dpi)))
+        pill_rad = max(6, int(round(5.5 * dpi)))
+        hov_photo = ImageTk.PhotoImage(_make_rounded_rect_pil(pill_w, pill_h, pill_rad, fill=hov_bg, bg_outer=pop_bg, scale=4))
+
+        # 绘制带左侧发光垂直指示条的选中胶囊（1:1 复刻 Win11 Fluent 风格）
+        S = 4
+        SW, SH = pill_w * S, pill_h * S
+        sel_im = Image.new("RGBA", (SW, SH), pop_bg)
+        ds = ImageDraw.Draw(sel_im)
+        ds.rounded_rectangle([0, 0, SW - 1, SH - 1], radius=min(pill_rad * S, SH // 2), fill=sel_bg)
+        bw = max(3, int(round(3.2 * dpi))) * S
+        bh = int(SH * 0.54)
+        bx0 = max(3, int(round(3.5 * dpi))) * S
+        by0 = (SH - bh) // 2
+        ds.rounded_rectangle([bx0, by0, bx0 + bw, by0 + bh], radius=bw // 2, fill=bar_col)
+        sel_photo = ImageTk.PhotoImage(sel_im.resize((pill_w, pill_h), Image.Resampling.LANCZOS))
+        cv._photos = (hov_photo, sel_photo)
+
+        state = {
+            "top": max(0, min(len(vals) - max_vis, (cur_idx - max_vis // 2) if cur_idx >= 0 else 0)),
+            "hover": cur_idx if cur_idx >= 0 else 0,
+        }
+
+        def _render_rows():
+            if not cv.winfo_exists():
+                return
+            cv.delete("all")
+            top = state["top"]
+            text_x = pad_x + int(round(15 * dpi))
+            pill_y_off = (row_h - pill_h) // 2
+            for vi in range(max_vis):
+                idx = top + vi
+                if idx >= len(vals):
+                    break
+                y0 = pad_y + vi * row_h
+                is_sel = (idx == cur_idx)
+                is_hov = (idx == state["hover"])
+                if is_sel:
+                    cv.create_image(pad_x, y0 + pill_y_off, anchor="nw", image=sel_photo)
+                elif is_hov:
+                    cv.create_image(pad_x, y0 + pill_y_off, anchor="nw", image=hov_photo)
+                fnt = (self._font_spec[0], self._font_spec[1], "bold") if is_sel else self._font_spec
+                cv.create_text(text_x, y0 + row_h // 2, text=vals[idx], fill=fg, font=fnt, anchor="w")
+
+            # 超出 10 项时绘制右侧极简圆角滚动滑条
+            if len(vals) > max_vis:
+                track_h = max_vis * row_h
+                thumb_h = max(int(round(20 * dpi)), int(round(track_h * max_vis / len(vals))))
+                frac = top / max(1, len(vals) - max_vis)
+                ty0 = pad_y + int(round((track_h - thumb_h) * frac))
+                sx0 = pop_w - scroll_w + max(1, int(round(1.5 * dpi)))
+                sx1 = pop_w - max(2, int(round(2 * dpi)))
+                cv.create_rectangle(sx0, ty0, sx1, ty0 + thumb_h, fill=muted, outline="")
+
+        def _idx_at_y(y: int) -> int:
+            vi = int((y - pad_y) // row_h)
+            if 0 <= vi < max_vis:
+                idx = state["top"] + vi
+                if 0 <= idx < len(vals):
+                    return idx
+            return -1
+
+        def _choose(idx: int):
+            if 0 <= idx < len(vals):
+                changed = (vals[idx] != self.get())
+                self.set(vals[idx])
+                self._close_popup()
+                try:
+                    self.event_generate("<<ComboboxSelected>>")
+                except Exception:
+                    pass
+                return changed
+            self._close_popup()
+            return False
+
+        def _on_motion(e):
+            idx = _idx_at_y(e.y)
+            if idx != state["hover"]:
+                state["hover"] = idx
+                _render_rows()
+
+        def _on_click_pop(e):
+            # 点到弹窗外部则关闭，点到选项行则立即选中
+            if not (0 <= e.x <= pop_w and 0 <= e.y <= pop_h):
+                self._close_popup()
+                return
+            idx = _idx_at_y(e.y)
+            if idx >= 0:
+                _choose(idx)
+
+        def _on_wheel(e):
+            if len(vals) <= max_vis:
+                return
+            step = -1 if e.delta > 0 else 1
+            nt = max(0, min(len(vals) - max_vis, state["top"] + step * 2))
+            if nt != state["top"]:
+                state["top"] = nt
+                _render_rows()
+
+        def _on_key(e):
+            if e.keysym == "Escape":
+                self._close_popup()
+            elif e.keysym in ("Return", "space"):
+                if 0 <= state["hover"] < len(vals):
+                    _choose(state["hover"])
+            elif e.keysym == "Up":
+                nh = max(0, (state["hover"] if state["hover"] >= 0 else 0) - 1)
+                state["hover"] = nh
+                if nh < state["top"]:
+                    state["top"] = nh
+                _render_rows()
+            elif e.keysym == "Down":
+                nh = min(len(vals) - 1, (state["hover"] if state["hover"] >= 0 else -1) + 1)
+                state["hover"] = nh
+                if nh >= state["top"] + max_vis:
+                    state["top"] = nh - max_vis + 1
+                _render_rows()
+
+        cv.bind("<Motion>", _on_motion)
+        cv.bind("<Button-1>", _on_click_pop)
+        pop.bind("<Button-1>", _on_click_pop)
+        pop.bind("<MouseWheel>", _on_wheel)
+        cv.bind("<MouseWheel>", _on_wheel)
+        pop.bind("<Key>", _on_key)
+        pop.bind("<FocusOut>", lambda _e: self.after(20, lambda: (self._close_popup() if self._popup is pop and pop.focus_get() is None else None)))
+
+        _render_rows()
+        pop.deiconify()
+        pop.update_idletasks()
+        # 启用 Win11 原生硬件级大圆角 + 原生柔和阴影 + 主题边框色（不兼容的系统自动安全忽略）
+        try:
+            hwnd = user32.GetParent(pop.winfo_id()) or pop.winfo_id()
+            dwmapi = ctypes.windll.dwmapi
+            c_round = ctypes.c_int(2)
+            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(c_round), ctypes.sizeof(c_round))
+            c_border = ctypes.c_int(_hex_to_colorref(border_col))
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(c_border), ctypes.sizeof(c_border))
+        except Exception:
+            pass
+        try:
+            pop.lift()
+            pop.focus_force()
+            pop.grab_set()
+        except Exception:
+            pass
+
+
 class CollapsibleSection(ttk.Frame):
-    """可折叠展开的分类功能框（自动同步主题配色，折叠时右侧显示关键状态摘要）"""
+    """圆角抗锯齿可折叠分类功能框（自动同步主题配色 + 悬停高亮 + 折叠右侧摘要）"""
 
     def __init__(
         self,
@@ -2174,40 +3493,72 @@ class CollapsibleSection(ttk.Frame):
         self._expanded = bool(expanded)
         self._expand_when_open = bool(expand_when_open)
         self._on_toggle = on_toggle
+        self._hovered = False
+        self._theme = UI_THEMES["dark"]
+        self._hdr_photo = None
+        try:
+            _dpi = max(1.0, min(2.25, float(parent.winfo_fpixels("1i")) / 96.0))
+        except Exception:
+            _dpi = 1.25
+        self._dpi = _dpi
+        self._hdr_h = max(28, int(round(24 * _dpi)))
 
-        self.header = tk.Frame(self, cursor="hand2", bd=0, highlightthickness=1)
-        self.header.pack(fill="x", pady=(1, 0))
-
-        self.lbl_arrow = tk.Label(
-            self.header,
-            text="▾" if self._expanded else "▸",
-            font=("Microsoft YaHei", 9, "bold"),
-            cursor="hand2",
+        self.header = tk.Canvas(
+            self, height=self._hdr_h, bd=0, highlightthickness=0, cursor="hand2", bg=self._theme["card"]
         )
-        self.lbl_arrow.pack(side="left", padx=(6, 2), pady=3)
+        self.header.pack(fill="x", pady=(2, 0))
+        self.header.bind("<Button-1>", lambda _e: self.toggle())
+        self.header.bind("<Enter>", self._on_hdr_enter)
+        self.header.bind("<Leave>", self._on_hdr_leave)
+        self.header.bind("<Configure>", lambda _e: self._redraw_header())
 
-        self.lbl_title = tk.Label(
-            self.header,
-            text=title,
-            font=("Microsoft YaHei", 9, "bold"),
-            cursor="hand2",
-        )
-        self.lbl_title.pack(side="left", padx=2, pady=3)
-
-        self.lbl_summary = tk.Label(
-            self.header,
-            text=summary,
-            font=("Microsoft YaHei", 8),
-            cursor="hand2",
-        )
-        self.lbl_summary.pack(side="right", padx=(4, 8), pady=3)
-
-        self.body = ttk.Frame(self, padding=(5, 4, 5, 4))
+        self.body = ttk.Frame(self, padding=(6, 4, 6, 4))
         if self._expanded:
             self.body.pack(fill="both" if self._expand_when_open else "x", expand=self._expand_when_open)
 
-        for w in (self.header, self.lbl_arrow, self.lbl_title, self.lbl_summary):
-            w.bind("<Button-1>", lambda _e: self.toggle())
+    def _on_hdr_enter(self, _e):
+        self._hovered = True
+        self._redraw_header()
+
+    def _on_hdr_leave(self, _e):
+        self._hovered = False
+        self._redraw_header()
+
+    def _redraw_header(self):
+        if not self.header.winfo_exists():
+            return
+        w = max(80, self.header.winfo_width())
+        h = self._hdr_h
+        t = self._theme
+        card = t.get("card", "#1e2636")
+        is_star = bool(t.get("star_orbit_fx"))
+        bg = t.get("btn_hover", "#36455e") if self._hovered else t.get("th_bg", "#243046")
+        gold = t.get("gold", t.get("accent", "#3b82f6"))
+        border = (gold if is_star else t.get("accent", "#3b82f6")) if self._hovered else t.get("border", "#2e3b52")
+        fg = t.get("fg", "#e2e8f0")
+        muted = t.get("muted", "#94a3b8")
+        accent = gold if is_star else t.get("accent", "#3b82f6")
+
+        self.header.configure(bg=card)
+        dpi = getattr(self, "_dpi", 1.25)
+        rad = max(7, int(round(7 * dpi)))
+        pil_im = _make_rounded_rect_pil(w, h, rad, fill=bg, outline=border, outline_w=1, bg_outer=card, scale=4)
+        self._hdr_photo = ImageTk.PhotoImage(pil_im)
+        self.header.delete("all")
+        self.header.create_image(0, 0, anchor="nw", image=self._hdr_photo)
+
+        arrow = "▾" if self._expanded else "▸"
+        cy = h // 2
+        pad_l = int(round(9 * dpi))
+        title_x = int(round(21 * dpi))
+        self.header.create_text(pad_l, cy, text=arrow, fill=accent, font=("Microsoft YaHei", 9, "bold"), anchor="w")
+        self.header.create_text(title_x, cy, text=self._title, fill=fg, font=("Microsoft YaHei", 9, "bold"), anchor="w")
+
+        if self._summary and w >= int(round(240 * dpi)):
+            # 防止右侧摘要过长盖住标题
+            max_sum = max(6, int((w - 220 * dpi) // max(8, int(9 * dpi))))
+            stxt = self._summary if len(self._summary) <= max_sum else (self._summary[: max(4, max_sum - 1)] + "…")
+            self.header.create_text(w - pad_l, cy, text=stxt, fill=muted, font=("Microsoft YaHei", 8), anchor="e")
 
     def is_expanded(self) -> bool:
         return self._expanded
@@ -2217,7 +3568,7 @@ class CollapsibleSection(ttk.Frame):
         if self._expanded == expanded:
             return
         self._expanded = expanded
-        self.lbl_arrow.configure(text="▾" if self._expanded else "▸")
+        self._redraw_header()
         if self._expanded:
             self.body.pack(fill="both" if self._expand_when_open else "x", expand=self._expand_when_open)
         else:
@@ -2239,20 +3590,423 @@ class CollapsibleSection(ttk.Frame):
     def set_summary(self, text: str):
         self._summary = text or ""
         try:
-            self.lbl_summary.configure(text=self._summary)
+            self._redraw_header()
         except Exception:
             pass
 
     def apply_theme(self, theme: dict):
-        bg = theme.get("th_bg", "#243046")
-        fg = theme.get("fg", "#e2e8f0")
-        muted = theme.get("muted", "#94a3b8")
-        accent = theme.get("accent", "#3b82f6")
-        border = theme.get("border", "#2e3b52")
-        self.header.configure(bg=bg, highlightbackground=border, highlightcolor=accent)
-        self.lbl_arrow.configure(bg=bg, fg=accent)
-        self.lbl_title.configure(bg=bg, fg=fg)
-        self.lbl_summary.configure(bg=bg, fg=muted)
+        self._theme = theme or UI_THEMES["dark"]
+        self._redraw_header()
+
+
+class SlidingTabStack(tk.Frame):
+    """类 Gemini 网页版零卡顿胶囊滑块导航：预渲染 4x 抗锯齿轨道与浮雕胶囊，60fps 纯坐标丝滑平移动效 + 瞬切零重影内容区（兼容 ttk.Notebook API）"""
+
+    def __init__(self, parent, animations_enabled: bool = True, duration_ms: int = 190):
+        super().__init__(parent, bd=0, highlightthickness=0)
+        self._tabs = []  # [(widget, title), ...]
+        self._current_idx = -1
+        self._hover_idx = -1
+        self._pill_pos = 0.0
+        self._animations_enabled = bool(animations_enabled)
+        self._duration_ms = max(80, int(duration_ms))
+        self._anim_job = None
+        self._theme = UI_THEMES["dark"]
+        self._track_photo = None
+        self._pill_photo = None
+        self._hover_photo = None
+        self._pill_item = None
+        self._hover_item = None
+        self._text_items = []
+        self._cached_geom = None  # (w, h, n, theme_id)
+        try:
+            _dpi = max(1.0, min(2.25, float(parent.winfo_fpixels("1i")) / 96.0))
+        except Exception:
+            _dpi = 1.25
+        self._dpi = _dpi
+        self._nav_h = max(38, int(round(31 * _dpi)))
+
+        self.nav_bar = tk.Canvas(self, height=self._nav_h, bd=0, highlightthickness=0, cursor="hand2")
+        self.nav_bar.pack(side="top", fill="x", pady=(0, 3))
+        self.nav_bar.bind("<Configure>", lambda _e: self._rebuild_nav_sprites())
+        self.nav_bar.bind("<Button-1>", self._on_nav_click)
+        self.nav_bar.bind("<Motion>", self._on_nav_motion)
+        self.nav_bar.bind("<Leave>", self._on_nav_leave)
+
+        # 2px 底部同步流光指示条（纯原生矩形移动，0.02ms/帧，随胶囊丝滑滑动指示方向）
+        self.glide_bar = tk.Canvas(self, height=3, bd=0, highlightthickness=0)
+        self.glide_bar.pack(side="top", fill="x", pady=(0, 3))
+        self._glide_item = None
+
+        self.viewport = tk.Frame(self, bd=0, highlightthickness=0)
+        self.viewport.pack(side="top", fill="both", expand=True)
+
+    def add(self, child, text: str = ""):
+        idx = len(self._tabs)
+        self._tabs.append((child, str(text)))
+        if self._current_idx < 0:
+            self._current_idx = 0
+            self._pill_pos = 0.0
+            child.place(in_=self.viewport, relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+            child.lift(self.viewport)
+        else:
+            child.place_forget()
+        self._cached_geom = None
+        self._rebuild_nav_sprites()
+        return idx
+
+    def tabs(self):
+        return tuple(str(w) for w, _ in self._tabs)
+
+    def _resolve_index(self, tab_id) -> int:
+        if isinstance(tab_id, int):
+            return tab_id if 0 <= tab_id < len(self._tabs) else -1
+        target_str = str(tab_id)
+        for i, (w, _title) in enumerate(self._tabs):
+            if w is tab_id or str(w) == target_str:
+                return i
+        return -1
+
+    def index(self, tab_id) -> int:
+        if tab_id == "current":
+            return self._current_idx
+        return self._resolve_index(tab_id)
+
+    def tab(self, tab_id, option=None):
+        idx = self._resolve_index(tab_id)
+        if idx < 0:
+            return "" if option else {}
+        title = self._tabs[idx][1]
+        if option == "text":
+            return title
+        return {"text": title}
+
+    def set_animations_enabled(self, enabled: bool):
+        self._animations_enabled = bool(enabled)
+
+    def _cancel_anim(self):
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+
+    def _show_only_tab(self, target_idx: int):
+        for i, (w, _) in enumerate(self._tabs):
+            if i == target_idx:
+                w.place(in_=self.viewport, relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+                w.lift(self.viewport)
+            else:
+                w.place_forget()
+
+    def select(self, tab_id=None, animate: bool = None):
+        if tab_id is None:
+            if 0 <= self._current_idx < len(self._tabs):
+                return str(self._tabs[self._current_idx][0])
+            return ""
+        new_idx = self._resolve_index(tab_id)
+        if new_idx < 0 or new_idx == self._current_idx:
+            return str(self._tabs[self._current_idx][0]) if 0 <= self._current_idx < len(self._tabs) else ""
+
+        new_w = self._tabs[new_idx][0]
+        use_anim = self._animations_enabled if animate is None else bool(animate)
+
+        self._cancel_anim()
+        self._current_idx = new_idx
+        # 内容区单步原子切换：彻底避免 Windows GDI 拖动复杂控件导致的重影/三联残影与卡顿！
+        self._show_only_tab(new_idx)
+        self._update_text_and_hover_styles()
+
+        if not use_anim or not self.winfo_ismapped():
+            self._pill_pos = float(new_idx)
+            self._move_pill_fast()
+            return str(new_w)
+
+        start_pill = float(self._pill_pos)
+        end_pill = float(new_idx)
+        t_start = time.perf_counter()
+        dur_s = self._duration_ms / 1000.0
+
+        def _tick():
+            if not self.winfo_exists():
+                return
+            p = min(1.0, (time.perf_counter() - t_start) / dur_s)
+            ease = 1.0 - (1.0 - p) ** 3
+            self._pill_pos = start_pill + (end_pill - start_pill) * ease
+            self._move_pill_fast()
+            if p < 1.0:
+                self._anim_job = self.after(14, _tick)
+            else:
+                self._anim_job = None
+                self._pill_pos = end_pill
+                self._move_pill_fast()
+
+        _tick()
+        return str(new_w)
+
+    def _idx_from_x(self, x: int) -> int:
+        n = len(self._tabs)
+        if n <= 0:
+            return -1
+        w = max(1, self.nav_bar.winfo_width())
+        pad = 4
+        inner_w = max(1, w - pad * 2)
+        seg_w = inner_w / n
+        idx = int((x - pad) // seg_w)
+        return max(0, min(n - 1, idx))
+
+    def _on_nav_click(self, e):
+        idx = self._idx_from_x(e.x)
+        if idx >= 0:
+            self.select(idx)
+
+    def _on_nav_motion(self, e):
+        idx = self._idx_from_x(e.x)
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self._update_text_and_hover_styles()
+
+    def _on_nav_leave(self, _e):
+        if self._hover_idx != -1:
+            self._hover_idx = -1
+            self._update_text_and_hover_styles()
+
+    def _move_pill_fast(self):
+        """纯 Canvas 坐标平移（0.03ms/帧），丝滑 60fps 绝不触发任何 PIL 重绘或控件重排"""
+        n = len(self._tabs)
+        if n <= 0 or not self.nav_bar.winfo_exists():
+            return
+        w = max(120, self.nav_bar.winfo_width())
+        pad = 4
+        seg_px = (w - pad * 2) / n
+        px = pad + self._pill_pos * seg_px + 1
+        if self._pill_item is not None:
+            self.nav_bar.coords(self._pill_item, px, pad)
+        if self._glide_item is not None and self.glide_bar.winfo_exists():
+            gx0 = px + seg_px * 0.14
+            gx1 = px + seg_px * 0.86
+            self.glide_bar.coords(self._glide_item, gx0, 0, gx1, 3)
+
+    def _update_text_and_hover_styles(self):
+        n = len(self._tabs)
+        if n <= 0 or not self.nav_bar.winfo_exists():
+            return
+        t = self._theme
+        sel_fg = t.get("tab_sel_fg", "#ffffff")
+        tab_fg = t.get("tab_fg", "#9aa0a6")
+        hov_fg = t.get("fg", "#e3e3e3")
+        w = max(120, self.nav_bar.winfo_width())
+        pad = 4
+        seg_px = (w - pad * 2) / n
+
+        if self._hover_item is not None:
+            if 0 <= self._hover_idx < n and self._hover_idx != self._current_idx:
+                hx = pad + self._hover_idx * seg_px + 1
+                self.nav_bar.coords(self._hover_item, hx, pad)
+                self.nav_bar.itemconfigure(self._hover_item, state="normal")
+            else:
+                self.nav_bar.itemconfigure(self._hover_item, state="hidden")
+
+        for i, tid in enumerate(self._text_items):
+            if i == self._current_idx:
+                self.nav_bar.itemconfigure(tid, fill=sel_fg, font=("Microsoft YaHei", 9, "bold"))
+            elif i == self._hover_idx:
+                self.nav_bar.itemconfigure(tid, fill=hov_fg, font=("Microsoft YaHei", 9, "bold"))
+            else:
+                self.nav_bar.itemconfigure(tid, fill=tab_fg, font=("Microsoft YaHei", 9))
+
+    def _rebuild_nav_sprites(self):
+        """仅在窗口缩放或换肤时预渲染 4x 抗锯齿轨道与独立胶囊贴图，动画期间零开销"""
+        if not self.nav_bar.winfo_exists():
+            return
+        n = len(self._tabs)
+        w = max(120, self.nav_bar.winfo_width())
+        h = self._nav_h
+        t = self._theme
+        geom_key = (w, h, n, id(t))
+        if geom_key == self._cached_geom:
+            self._move_pill_fast()
+            self._update_text_and_hover_styles()
+            return
+        self._cached_geom = geom_key
+
+        bg_outer = t.get("bg", "#131314")
+        track_bg = t.get("tab_bg", "#17181a")
+        border = t.get("border", "#333538")
+        sel_bg = t.get("tab_sel_bg", "#2b4270")
+        hov_bg = _blend_hex(track_bg, t.get("btn_hover", "#35383c"), 0.55)
+        is_star = bool(t.get("star_orbit_fx"))
+        accent_line = t.get("gold", t.get("accent", "#3b82f6")) if is_star else t.get("accent", "#3b82f6")
+
+        self.configure(bg=bg_outer)
+        self.viewport.configure(bg=t.get("card", "#1e1f20"))
+        self.nav_bar.configure(bg=bg_outer)
+        self.glide_bar.configure(bg=bg_outer)
+
+        # 1) 预渲染静态背景轨道（4x 抗锯齿，含星轨星尘）
+        S = 4
+        W, H = w * S, h * S
+        rad_track = max(12, int(round(12 * self._dpi))) * S
+        im_track = Image.new("RGBA", (W, H), bg_outer)
+        dt = ImageDraw.Draw(im_track)
+        track_outline = t.get("gold", border) if is_star else border
+        dt.rounded_rectangle([2, 2, W - 3, H - 3], radius=rad_track, fill=track_bg, outline=track_outline, width=S)
+        if is_star:
+            gold_c = t.get("gold", "#edd5a2")
+            pink_c = t.get("pink", "#e896dc")
+            cyan_c = t.get("cyan", "#98e0f5")
+            for sx_r, sy_r, r_dot, col in (
+                (0.05, 0.28, 1.4, gold_c), (0.14, 0.74, 1.1, cyan_c), (0.29, 0.24, 1.2, pink_c),
+                (0.46, 0.78, 1.2, gold_c), (0.64, 0.25, 1.1, cyan_c), (0.79, 0.75, 1.3, pink_c),
+                (0.94, 0.30, 1.4, gold_c),
+            ):
+                sx, sy, rr = sx_r * W, sy_r * H, r_dot * S
+                dt.ellipse([sx - rr, sy - rr, sx + rr, sy + rr], fill=col)
+            _draw_four_point_star(dt, W * 0.032, H * 0.50, 4.4 * S, 1.3 * S, gold_c)
+            _draw_four_point_star(dt, W * 0.968, H * 0.50, 4.4 * S, 1.3 * S, gold_c)
+        self._track_photo = ImageTk.PhotoImage(im_track.resize((w, h), Image.Resampling.LANCZOS))
+
+        self.nav_bar.delete("all")
+        self.nav_bar.create_image(0, 0, anchor="nw", image=self._track_photo)
+        self._pill_item = None
+        self._hover_item = None
+        self._text_items = []
+
+        if n > 0:
+            pad = 4
+            seg_px = (w - pad * 2) / n
+            pw = max(24, int(round(seg_px)) - 2)
+            ph = max(18, h - pad * 2)
+            rad_pill = max(9, int(round(9 * self._dpi)))
+
+            # 2) 预渲染悬停胶囊 & 激活滑动胶囊（透明圆角精灵，动画只需改 coords！）
+            hov_im = _make_rounded_rect_pil(pw, ph, rad_pill, fill=hov_bg, outline=None, bg_outer=None, scale=4)
+            self._hover_photo = ImageTk.PhotoImage(hov_im)
+            self._hover_item = self.nav_bar.create_image(pad + 1, pad, anchor="nw", image=self._hover_photo, state="hidden")
+
+            sel_bd = t.get("tab_sel_border")
+            pill_im = _make_rounded_rect_pil(
+                pw, ph, rad_pill, fill=sel_bg, outline=sel_bd if sel_bd else None, outline_w=1, bg_outer=None, scale=4
+            )
+            self._pill_photo = ImageTk.PhotoImage(pill_im)
+            self._pill_item = self.nav_bar.create_image(pad + 1, pad, anchor="nw", image=self._pill_photo)
+
+            cy = h // 2
+            for i, (_w, title) in enumerate(self._tabs):
+                cx = int(round(pad + (i + 0.5) * seg_px))
+                tid = self.nav_bar.create_text(cx, cy, text=title, fill=t.get("tab_fg", "#9aa0a6"), font=("Microsoft YaHei", 9), anchor="center")
+                self._text_items.append(tid)
+
+        # 3) 底部 3px 同步流光指示条
+        self.glide_bar.delete("all")
+        self._glide_item = self.glide_bar.create_rectangle(0, 0, 10, 3, fill=accent_line, outline="")
+
+        self._move_pill_fast()
+        self._update_text_and_hover_styles()
+
+    def apply_theme(self, theme: dict):
+        self._theme = theme or UI_THEMES["dark"]
+        self._cached_geom = None
+        self._rebuild_nav_sprites()
+
+
+class ScrollableTabFrame(ttk.Frame):
+    """智能自适应滚动页签容器：内容未超高时全高铺满且隐藏滚动条；展开多个折叠区超高时自动启用滚轮与侧边滚动条，彻底杜绝底部内容被截断！"""
+
+    _instances = []
+
+    def __init__(self, parent, padding=5):
+        super().__init__(parent)
+        self._sync_job = None
+        self.canvas = tk.Canvas(self, bd=0, highlightthickness=0, bg=UI_THEMES["star_orbit"]["card"])
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+        self.inner = ttk.Frame(self.canvas, padding=padding)
+        self._win_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+
+        self.canvas.bind("<Configure>", self._schedule_sync)
+        self.inner.bind("<Configure>", self._schedule_sync)
+        self._wheel_bound = False
+        self.after(50, self._bind_wheel_once)
+        ScrollableTabFrame._instances.append(self)
+
+    @classmethod
+    def apply_theme_all(cls, theme: dict):
+        bg = (theme or UI_THEMES["star_orbit"]).get("card", "#181638")
+        alive = []
+        for inst in cls._instances:
+            try:
+                if inst.winfo_exists():
+                    inst.canvas.configure(bg=bg)
+                    alive.append(inst)
+            except Exception:
+                pass
+        cls._instances = alive
+
+    def _schedule_sync(self, _e=None):
+        if self._sync_job is not None:
+            try:
+                self.after_cancel(self._sync_job)
+            except Exception:
+                pass
+        self._sync_job = self.after(10, self._sync_scrollregion)
+
+    def _sync_scrollregion(self):
+        self._sync_job = None
+        if not self.winfo_exists() or not self.canvas.winfo_exists():
+            return
+        cw = max(100, self.canvas.winfo_width())
+        ch = max(100, self.canvas.winfo_height())
+        req_h = max(ch, self.inner.winfo_reqheight() + 4)
+        self.canvas.itemconfigure(self._win_id, width=cw, height=req_h)
+        self.canvas.configure(scrollregion=(0, 0, cw, req_h))
+        need_bar = (req_h > ch + 4)
+        if need_bar:
+            if self.vbar.winfo_manager() != "pack":
+                self.vbar.pack(side="right", fill="y")
+        else:
+            if self.vbar.winfo_manager() == "pack":
+                self.vbar.pack_forget()
+            self.canvas.yview_moveto(0.0)
+
+    def _is_descendant(self, w) -> bool:
+        cur = w
+        while cur is not None:
+            if cur is self:
+                return True
+            cur = getattr(cur, "master", None)
+        return False
+
+    def _on_mousewheel(self, e):
+        if not self.winfo_ismapped() or not self.canvas.winfo_exists():
+            return
+        w = e.widget
+        if not self._is_descendant(w):
+            return
+        # 若鼠标正好在有滚动空间的 Treeview 列表上，优先让列表自己滚
+        if isinstance(w, ttk.Treeview):
+            try:
+                y0, y1 = w.yview()
+                if (y0 > 0.0 and e.delta > 0) or (y1 < 1.0 and e.delta < 0):
+                    return
+            except Exception:
+                pass
+        ch = self.canvas.winfo_height()
+        req_h = self.inner.winfo_reqheight()
+        if req_h > ch + 4:
+            step = -1 if e.delta > 0 else 1
+            self.canvas.yview_scroll(step * 2, "units")
+
+    def _bind_wheel_once(self):
+        if self._wheel_bound or not self.winfo_exists():
+            return
+        self._wheel_bound = True
+        try:
+            self.winfo_toplevel().bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+        except Exception:
+            pass
 
 
 # ==================== 5. 主界面类 ====================
@@ -2260,11 +4014,12 @@ class MeishiBotGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"刷关模拟器 {APP_VERSION} (Flash) - 美食大战老鼠后台自动助手")
-        # 按当前屏幕物理分辨率自适应初始窗口尺寸（适配 2K/4K 高分屏，小窗下所有按钮也完整可见）
+        # 按当前屏幕物理分辨率与 DPI 缩放自适应初始窗口尺寸（完美适配 1080P/2K/4K 200% 高分屏）
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        init_w = min(1760, max(1200, int(sw * 0.76)))
-        init_h = min(1060, max(780, int(sh * 0.78)))
+        _dpi = self._get_dpi_scale()
+        init_w = min(int(sw * 0.88), max(int(round(1240 * _dpi)), int(sw * 0.80)))
+        init_h = min(int(sh * 0.86), max(int(round(780 * _dpi)), int(sh * 0.80)))
         self.root.geometry(f"{init_w}x{init_h}")
 
         self.config = self.load_config()
@@ -2297,6 +4052,8 @@ class MeishiBotGUI:
         self._account_clear_counts = {}
         self._account_clear_names = {}
         self._account_last_clear_ts = {}
+        self._account_round_start_ts = {}
+        self._eta_tick_job = None
         self._stealth_active = False
         self._stealth_root_hwnd = 0
         self._stealth_orig_exstyle = None
@@ -2352,8 +4109,16 @@ class MeishiBotGUI:
         self._icon_refs = {}  # 防止 PhotoImage 被垃圾回收
         self._card_icon_vec_cache = {}  # 缓存 32x32 卡牌图标归一化向量（0.4ms 判定是否在真实战斗画面）
         self._indicator_photos = None
-        theme_k = self.config.get("ui_theme", "dark")
-        self.ui_theme_key = theme_k if theme_k in UI_THEMES else "dark"
+        self._rounded_ttk_photos = None
+        self._theme_swatch_cards = {}
+        self.var_ui_animations = tk.BooleanVar(value=bool(self.config.get("ui_animations", True)))
+        self.var_lock_game_aspect = tk.BooleanVar(value=bool(self.config.get("lock_game_aspect", True)))
+        self._game_aspect_ratio = 16.0 / 10.0  # 默认 16:10（《美食大战老鼠》Flash 画面标准比例）
+        self._user_dragged_sash = False
+        self._sash_auto_applying = False
+        self._layout_aspect_job = None
+        theme_k = self.config.get("ui_theme", "gemini_dark")
+        self.ui_theme_key = theme_k if theme_k in UI_THEMES else "gemini_dark"
         self.style = ttk.Style(self.root)
 
         self._build_ui()
@@ -2367,7 +4132,10 @@ class MeishiBotGUI:
         self._refresh_stage_plan_ui()
         self._start_hotkey_listener()
         self._start_live_preview_loop()
+        self._start_eta_ticker()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # 窗口布局完成后自动按锁定比例校准左右分栏宽度，彻底消除上下黑边
+        self.root.after(120, lambda: self._layout_aspect_canvas(auto_balance_sash=True))
         # 启动 2.8 秒后在后台静默检查一次是否有新版本（断网无弹窗打扰）
         self.root.after(2800, lambda: self.check_for_updates(manual=False))
 
@@ -2390,10 +4158,92 @@ class MeishiBotGUI:
         txt = f"⚙ 系统设置 ({'·'.join(tags)})" if tags else "⚙ 系统设置"
         bg = th["stealth_on_bg"] if self._stealth_active else th["btn_bg"]
         fg = "#ffffff" if self._stealth_active else th["fg"]
-        self.btn_settings.configure(text=txt, bg=bg, fg=fg, activebackground=th["btn_hover"], activeforeground=fg)
+        self.btn_settings.configure(
+            text=txt,
+            bg=bg,
+            fg=fg,
+            activebackground=th["btn_hover"],
+            activeforeground=fg,
+            parent_bg=th["card"],
+            border_color=th["accent"] if self._stealth_active else th["border"],
+        )
+
+    def _update_star_orbit_mascots(self, t: dict):
+        """星轨猫猫限定装饰：仅在【✦ 星轨猫猫】皮肤启用时展示顶栏星月睡猫徽章 + 日志区右侧 Gemini 猫娘星盘卡"""
+        is_star = bool(t.get("star_orbit_fx"))
+        gold = t.get("gold", "#edd5a2")
+        pink = t.get("pink", "#e896dc")
+        cyan = t.get("cyan", "#98e0f5")
+        lav = t.get("accent", "#8f8be8")
+
+        # 1) 顶栏星月睡猫徽章（紧挨【⚙ 系统设置】按钮右侧，按 DPI 自适应尺寸）
+        dpi = self._get_dpi_scale()
+        cat_cv = getattr(self, "star_cat_badge", None)
+        if self._widget_alive(cat_cv):
+            if is_star:
+                w = max(44, int(round(34 * dpi)))
+                h = max(34, int(round(27 * dpi)))
+                S = 4
+                im = Image.new("RGBA", (w * S, h * S), t["card"])
+                d = ImageDraw.Draw(im)
+                d.rounded_rectangle([2, 2, w * S - 3, h * S - 3], radius=int(round(9 * dpi)) * S, fill=t["bg"], outline=gold, width=S)
+                _draw_four_point_star(d, w * 0.16 * S, h * 0.24 * S, 2.8 * dpi * S, 0.8 * dpi * S, gold)
+                _draw_four_point_star(d, w * 0.86 * S, h * 0.28 * S, 2.0 * dpi * S, 0.6 * dpi * S, pink)
+                base_im = im.resize((w, h), Image.Resampling.LANCZOS)
+                cat_sp = _get_star_orbit_sprite("cat")
+                if cat_sp is not None:
+                    sh_sp = max(24, h - 4)
+                    sw_sp = max(22, int(round(cat_sp.width * sh_sp / cat_sp.height)))
+                    sp = cat_sp.resize((sw_sp, sh_sp), Image.Resampling.LANCZOS)
+                    base_im.alpha_composite(sp, ((w - sp.width) // 2, (h - sp.height) // 2))
+                cat_cv._photo = ImageTk.PhotoImage(base_im)
+                cat_cv.configure(bg=t["card"], width=w, height=h)
+                cat_cv.delete("all")
+                cat_cv.create_image(0, 0, anchor="nw", image=cat_cv._photo)
+                if cat_cv.winfo_manager() != "pack":
+                    cat_cv.pack(side="left", padx=(4, 0))
+            else:
+                if cat_cv.winfo_manager() == "pack":
+                    cat_cv.pack_forget()
+
+        # 2) 日志区右侧 Gemini 猫娘星盘陪伴卡（独立排布在日志文本框右侧，绝不遮挡任何文字）
+        hero_cv = getattr(self, "star_hero_card", None)
+        if self._widget_alive(hero_cv):
+            if is_star:
+                w = max(92, int(round(78 * dpi)))
+                h = max(92, int(round(78 * dpi)))
+                S = 4
+                W, H = w * S, h * S
+                im = Image.new("RGBA", (W, H), t["card"])
+                d = ImageDraw.Draw(im)
+                d.rounded_rectangle([2, 2, W - 3, H - 3], radius=int(round(10 * dpi)) * S, fill=t["bg"], outline=gold, width=S)
+                # 铜版星盘双圆环 + 四角星辉
+                cx, cy = W * 0.52, H * 0.50
+                r_out, r_in = W * 0.37, W * 0.30
+                d.ellipse([cx - r_out, cy - r_out, cx + r_out, cy + r_out], outline=lav, width=S)
+                d.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], outline=gold, width=max(1, S // 2))
+                _draw_four_point_star(d, W * 0.14, H * 0.15, W * 0.052, W * 0.015, gold)
+                _draw_four_point_star(d, W * 0.87, H * 0.17, W * 0.036, W * 0.010, pink)
+                _draw_four_point_star(d, W * 0.13, H * 0.85, W * 0.034, W * 0.010, cyan)
+                base_im = im.resize((w, h), Image.Resampling.LANCZOS)
+                hero_sp = _get_star_orbit_sprite("hero")
+                if hero_sp is not None:
+                    sh_sp = max(72, h - 6)
+                    sw_sp = max(62, int(round(hero_sp.width * sh_sp / hero_sp.height)))
+                    sp = hero_sp.resize((sw_sp, sh_sp), Image.Resampling.LANCZOS)
+                    base_im.alpha_composite(sp, ((w - sp.width) // 2 + 2, h - sp.height - 2))
+                hero_cv._photo = ImageTk.PhotoImage(base_im)
+                hero_cv.configure(bg=t["card"], width=w, height=h)
+                hero_cv.delete("all")
+                hero_cv.create_image(0, 0, anchor="nw", image=hero_cv._photo)
+                if hero_cv.winfo_manager() != "pack":
+                    hero_cv.pack(side="right", padx=(6, 0), pady=1)
+            else:
+                if hero_cv.winfo_manager() == "pack":
+                    hero_cv.pack_forget()
 
     def _cur_theme(self) -> dict:
-        return UI_THEMES.get(self.ui_theme_key, UI_THEMES["dark"])
+        return UI_THEMES.get(self.ui_theme_key, UI_THEMES["star_orbit"])
 
     def _cycle_ui_theme(self):
         idx = (THEME_ORDER.index(self.ui_theme_key) + 1) % len(THEME_ORDER)
@@ -2403,7 +4253,7 @@ class MeishiBotGUI:
 
     def _apply_ui_theme(self, theme_key: str, save: bool = True):
         if theme_key not in UI_THEMES:
-            theme_key = "dark"
+            theme_key = "gemini_dark"
         self.ui_theme_key = theme_key
         t = UI_THEMES[theme_key]
         self.config["ui_theme"] = theme_key
@@ -2445,24 +4295,94 @@ class MeishiBotGUI:
         s.configure(
             "TLabelframe.Label",
             background=t["card"],
-            foreground=t["accent"],
+            foreground=t.get("gold", t["accent"]) if t.get("star_orbit_fx") else t["accent"],
             font=("Microsoft YaHei", 9, "bold"),
         )
         s.configure("TLabel", background=t["card"], foreground=t["fg"])
+        # 注入 4x 超采样圆角九宫格贴图到 TButton / TEntry，让全程序 60+ 按钮和输入框自动拥有丝滑圆角
+        r_imgs = _make_rounded_ttk_elements(t)
+        if self._rounded_ttk_photos is None:
+            self._rounded_ttk_photos = {k: ImageTk.PhotoImage(v) for k, v in r_imgs.items()}
+            try:
+                s.element_create(
+                    "Modern.Button.bg",
+                    "image",
+                    self._rounded_ttk_photos["btn_norm"],
+                    ("disabled", self._rounded_ttk_photos["btn_dis"]),
+                    ("pressed", self._rounded_ttk_photos["btn_press"]),
+                    ("active", self._rounded_ttk_photos["btn_hover"]),
+                    border=(8, 8, 8, 8),
+                    sticky="nswe",
+                )
+                s.layout(
+                    "TButton",
+                    [
+                        (
+                            "Modern.Button.bg",
+                            {
+                                "sticky": "nswe",
+                                "children": [
+                                    (
+                                        "Button.padding",
+                                        {
+                                            "sticky": "nswe",
+                                            "children": [("Button.label", {"sticky": "nswe"})],
+                                        },
+                                    )
+                                ],
+                            },
+                        )
+                    ],
+                )
+                s.element_create(
+                    "Modern.Entry.bg",
+                    "image",
+                    self._rounded_ttk_photos["ent_norm"],
+                    ("focus", self._rounded_ttk_photos["ent_focus"]),
+                    border=(9, 8, 9, 8),
+                    sticky="nswe",
+                )
+                s.layout(
+                    "TEntry",
+                    [
+                        (
+                            "Modern.Entry.bg",
+                            {
+                                "sticky": "nswe",
+                                "children": [
+                                    (
+                                        "Entry.padding",
+                                        {
+                                            "sticky": "nswe",
+                                            "children": [("Entry.textarea", {"sticky": "nswe"})],
+                                        },
+                                    )
+                                ],
+                            },
+                        )
+                    ],
+                )
+            except Exception:
+                pass
+        else:
+            for k, pil_im in r_imgs.items():
+                self._rounded_ttk_photos[k].paste(pil_im)
+
         s.configure(
             "TButton",
+            width=0,
             background=t["btn_bg"],
             foreground=t["btn_fg"],
             bordercolor=t["border"],
             lightcolor=t["btn_bg"],
             darkcolor=t["btn_bg"],
-            padding=(6, 3),
+            padding=(7, 3),
             relief="flat",
         )
         s.map(
             "TButton",
             background=[("active", t["btn_hover"]), ("pressed", t["accent"])],
-            foreground=[("pressed", t["accent_fg"])],
+            foreground=[("pressed", t["accent_fg"]), ("disabled", t["muted"])],
             bordercolor=[("active", t["accent"])],
         )
         try:
@@ -2561,6 +4481,26 @@ class MeishiBotGUI:
             padding=(4, 2),
         )
         s.configure(
+            "TSpinbox",
+            fieldbackground=t["input_bg"],
+            foreground=t["input_fg"],
+            insertcolor=t["fg"],
+            background=t["btn_bg"],
+            arrowcolor=t["fg"],
+            bordercolor=t["input_border"],
+            lightcolor=t["input_border"],
+            darkcolor=t["input_border"],
+            padding=(4, 2),
+        )
+        s.map(
+            "TSpinbox",
+            fieldbackground=[("readonly", t["input_bg"]), ("disabled", t["card"])],
+            foreground=[("readonly", t["input_fg"]), ("disabled", t["muted"])],
+            background=[("active", t["btn_hover"]), ("pressed", t["accent"])],
+            arrowcolor=[("pressed", t["accent_fg"]), ("active", t["fg"])],
+            bordercolor=[("focus", t.get("gold", t["accent"]) if t.get("star_orbit_fx") else t["accent"])],
+        )
+        s.configure(
             "TCombobox",
             fieldbackground=t["input_bg"],
             foreground=t["input_fg"],
@@ -2636,10 +4576,14 @@ class MeishiBotGUI:
         )
 
         # 更新经典 tk 控件、语义文字与彩色日志标签
+        if hasattr(self, "canvas_stage"):
+            self.canvas_stage.configure(bg=t["card"])
         if hasattr(self, "canvas"):
             self.canvas.configure(
                 bg=t["canvas_bg"], highlightbackground=t["border"], highlightcolor=t["accent"], highlightthickness=1
             )
+        if hasattr(self, "notebook") and hasattr(self.notebook, "apply_theme"):
+            self.notebook.apply_theme(t)
         if hasattr(self, "txt_log"):
             self.txt_log.configure(
                 bg=t["log_bg"],
@@ -2667,7 +4611,10 @@ class MeishiBotGUI:
             self._refresh_run_buttons(refresh_tree=False)
         if self._widget_alive(getattr(self, "btn_stealth", None)):
             bg_st = t["stealth_on_bg"] if self._stealth_active else t["stealth_bg"]
-            self.btn_stealth.configure(bg=bg_st, fg="#ffffff", activebackground=bg_st, activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2")
+            self.btn_stealth.configure(
+                bg=bg_st, fg="#ffffff", activebackground=bg_st, activeforeground="#ffffff",
+                parent_bg=t["card"], relief="flat", bd=0, cursor="hand2",
+            )
         if self._widget_alive(getattr(self, "btn_theme", None)):
             self.btn_theme.configure(text=f"🎨{t['label']}")
         if self._widget_alive(getattr(self, "btn_crop_view", None)):
@@ -2676,6 +4623,7 @@ class MeishiBotGUI:
         if self._widget_alive(getattr(self, "_settings_win", None)):
             self._settings_win.configure(bg=t["card"])
             apply_win11_titlebar(self._settings_win, t)
+            self._redraw_theme_swatches()
         if hasattr(self, "lbl_fps"):
             self.lbl_fps.configure(foreground=t["fps_fg"])
         if hasattr(self, "lbl_hwnd"):
@@ -2686,6 +4634,11 @@ class MeishiBotGUI:
             self.lbl_cur_card_hint.configure(foreground=t["muted"])
         if hasattr(self, "lbl_clear_count"):
             self.lbl_clear_count.configure(foreground=t["clear_fg"])
+        eta_col = t.get("gold", t["clear_fg"]) if t.get("star_orbit_fx") else t["clear_fg"]
+        if hasattr(self, "lbl_eta_summary"):
+            self.lbl_eta_summary.configure(foreground=eta_col)
+        if hasattr(self, "lbl_eta_mini"):
+            self.lbl_eta_mini.configure(foreground=eta_col)
         if hasattr(self, "lbl_bot_progress"):
             self.lbl_bot_progress.configure(foreground=t["prog_fg"])
         if hasattr(self, "lbl_hero_xy"):
@@ -2696,6 +4649,8 @@ class MeishiBotGUI:
             self.lbl_cards_tip.configure(foreground=t["tip_fg"])
         if hasattr(self, "lbl_finish_tip"):
             self.lbl_finish_tip.configure(foreground=t["muted"])
+        if hasattr(self, "lbl_target_hint"):
+            self.lbl_target_hint.configure(foreground=t["muted"])
         if hasattr(self, "place_menu"):
             self.place_menu.configure(
                 bg=t["card"], fg=t["fg"], activebackground=t["accent"], activeforeground=t["accent_fg"]
@@ -2718,6 +4673,24 @@ class MeishiBotGUI:
 
         if hasattr(self, "quick_cards_box"):
             self._reload_quick_card_buttons()
+        ModernDropdown.apply_theme_all(t)
+        ScrollableTabFrame.apply_theme_all(t)
+        self._update_star_orbit_mascots(t)
+
+        if not getattr(self, "_app_icon_applied", False):
+            self._app_icon_applied = True
+            try:
+                _ensure_app_icon_ico()
+                # 使用纯 32-bit RGBA 多尺寸 iconphoto（128/64/32/16px），避免 Tk 老式 iconbitmap 解析 256px PNG-ICO 失败回退成默认窗口图标！
+                self._app_icon_photos = (
+                    ImageTk.PhotoImage(_make_app_icon_pil(sz=128)),
+                    ImageTk.PhotoImage(_make_app_icon_pil(sz=64)),
+                    ImageTk.PhotoImage(_make_app_icon_pil(sz=32)),
+                    ImageTk.PhotoImage(_make_app_icon_pil(sz=16)),
+                )
+                self.root.iconphoto(True, *self._app_icon_photos)
+            except Exception:
+                pass
 
         apply_win11_titlebar(self.root, t)
         if save:
@@ -2920,25 +4893,46 @@ class MeishiBotGUI:
 
     # ==================== UI 构建（六大功能区：左侧游戏预览 | 右侧1/2/3三页签共享工作区 | 右上角独立设置区 | 底部固定日志区） ====================
     def _build_ui(self):
-        # 顶部极简核心栏：窗口绑定 + 当前账号/方案 + 实时火苗 + [Zone 4 独立设置小区域]
+        # 顶部极简核心栏：先固定右侧 [Zone 4 独立设置区 + 星月睡猫]，确保窄窗也绝不裁切，再排左侧窗口绑定/账号/方案
         top_frame = ttk.Frame(self.root)
         top_frame.pack(fill="x", padx=8, pady=(5, 3))
+
+        # Zone 4: 独立设置小区域（集中收纳颜色主题 / 显示全图 / 标记 / 预览FPS / 隐身穿透 / 火苗校准 / 检查更新等全部基础设置）
+        settings_zone = ttk.Frame(top_frame)
+        settings_zone.pack(side="right", padx=(6, 0))
+        ttk.Button(settings_zone, text="💾保存", command=self.save_config).pack(side="left", padx=2)
+        self.btn_settings = RoundedPillButton(
+            settings_zone,
+            text="⚙ 系统设置",
+            bg="#282a2c",
+            fg="#e3e3e3",
+            font=("Microsoft YaHei", 9, "bold"),
+            padx=12,
+            pady=4,
+            radius=11,
+            command=self._open_settings_dialog,
+        )
+        self.btn_settings.pack(side="left", padx=2)
+        self.star_cat_badge = tk.Canvas(
+            settings_zone, width=44, height=34, bd=0, highlightthickness=0, cursor="hand2"
+        )
+        self.star_cat_badge.bind("<Button-1>", lambda _e: self._open_settings_dialog())
 
         left_top = ttk.Frame(top_frame)
         left_top.pack(side="left", fill="x", expand=True)
 
-        self.win_combo = ttk.Combobox(left_top, width=20, state="readonly")
+        self.win_combo = ModernDropdown(left_top, width=20, state="readonly")
         self.win_combo.pack(side="left", padx=2)
         self.win_combo.bind("<<ComboboxSelected>>", self._on_combo_select)
-        ttk.Button(left_top, text="刷新", width=5, command=self._refresh_window_list).pack(side="left", padx=2)
+        ttk.Button(left_top, text="刷新", command=self._refresh_window_list).pack(side="left", padx=2)
 
         ttk.Label(left_top, text="👤:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(6, 0))
-        self.account_combo = ttk.Combobox(left_top, textvariable=self.var_active_account, width=9, state="readonly")
+        self.account_combo = ModernDropdown(left_top, textvariable=self.var_active_account, width=9, state="readonly")
         self.account_combo.pack(side="left", padx=2)
         self.account_combo.bind("<<ComboboxSelected>>", self._on_account_combo_select)
 
         ttk.Label(left_top, text="方案:", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=(4, 1))
-        self.deck_combo = ttk.Combobox(left_top, textvariable=self.var_active_deck, width=11, state="readonly")
+        self.deck_combo = ModernDropdown(left_top, textvariable=self.var_active_deck, width=11, state="readonly")
         self.deck_combo.pack(side="left", padx=2)
         self.deck_combo.bind("<<ComboboxSelected>>", lambda _: self._refresh_deck_ui())
 
@@ -2949,25 +4943,6 @@ class MeishiBotGUI:
 
         self.lbl_hwnd = ttk.Label(left_top, text="未绑定(按F8锁定)", foreground="blue")
         self.lbl_hwnd.pack(side="left", padx=4)
-
-        # Zone 4: 独立设置小区域（集中收纳颜色主题 / 显示全图 / 标记 / 预览FPS / 隐身穿透 / 火苗校准 / 检查更新等全部基础设置）
-        settings_zone = ttk.Frame(top_frame)
-        settings_zone.pack(side="right", padx=(6, 0))
-        ttk.Button(settings_zone, text="💾保存", width=6, command=self.save_config).pack(side="left", padx=2)
-        self.btn_settings = tk.Button(
-            settings_zone,
-            text="⚙ 系统设置",
-            bg="#283347",
-            fg="#e2e8f0",
-            font=("Microsoft YaHei", 9, "bold"),
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=3,
-            cursor="hand2",
-            command=self._open_settings_dialog,
-        )
-        self.btn_settings.pack(side="left", padx=2)
 
         # Zone 5: 独立固定运行日志区（专用于记录放卡日志、后台点击、组队协同与掉线自愈）
         log_frame = ttk.LabelFrame(
@@ -2983,21 +4958,34 @@ class MeishiBotGUI:
             log_head, text="执行进度：未运行", foreground="#d84315", font=("Microsoft YaHei", 9, "bold")
         )
         self.lbl_bot_progress.pack(side="left", padx=4)
-        ttk.Button(log_head, text="📄日志文件", width=9, command=self._open_log_file).pack(side="right", padx=2)
-        ttk.Button(log_head, text="🧹清空", width=6, command=self._clear_log_box).pack(side="right", padx=2)
+        self.lbl_eta_mini = ttk.Label(
+            log_head, text="", foreground="#38bdf8", font=("Microsoft YaHei", 9, "bold")
+        )
+        self.lbl_eta_mini.pack(side="left", padx=(8, 4))
+        ttk.Button(log_head, text="📄日志文件", command=self._open_log_file).pack(side="right", padx=2)
+        ttk.Button(log_head, text="🧹清空", command=self._clear_log_box).pack(side="right", padx=2)
 
-        self.txt_log = tk.Text(log_frame, height=5, font=("Consolas", 9))
-        self.txt_log.pack(fill="x", pady=1)
+        log_body = ttk.Frame(log_frame)
+        log_body.pack(fill="x", pady=1)
+        self.star_hero_card = tk.Canvas(
+            log_body, width=92, height=92, bd=0, highlightthickness=0, cursor="hand2"
+        )
+        self.star_hero_card.bind("<Button-1>", lambda _e: self._open_settings_dialog())
+        self.txt_log = tk.Text(log_body, height=5, font=("Consolas", 9))
+        self.txt_log.pack(side="left", fill="both", expand=True)
         self.log(
-            f"欢迎使用刷关模拟器 {APP_VERSION}！右侧三大工作区已整合【1.卡组配置】【2.账号管理】【3.刷关计划】，基础外观与隐身/更新请点右上角【⚙ 系统设置】。"
+            f"欢迎使用刷关模拟器 {APP_VERSION}！右侧三大工作区已整合【1.卡组配置】【2.账号管理】【3.刷关计划】，10 套主题配色（含 Antigravity 同款）与比例锁定请点右上角【⚙ 系统设置】。"
         )
 
         # 中部主工作区：左侧 Zone 6 游戏实时画面 | 右侧 Zones 1/2/3 三页签共享区域
         mid_pane = ttk.PanedWindow(self.root, orient="horizontal")
+        self.mid_pane = mid_pane
         mid_pane.pack(fill="both", expand=True, padx=8, pady=2)
+        mid_pane.bind("<ButtonRelease-1>", self._on_mid_pane_sash_release)
 
-        # --- Zone 6: 左侧纯净游戏内画面预览区 ---
+        # --- Zone 6: 左侧纯净游戏内画面预览区（默认自动锁定游戏原生比例，彻底告别上下黑边） ---
         left_frame = ttk.LabelFrame(mid_pane, text="🎮 游戏实时画面（右键拖拽可框选识别模板 / 导航图标 / 移动锚点）", padding=5)
+        self.left_frame = left_frame
         mid_pane.add(left_frame, weight=3)
 
         canvas_bar = ttk.Frame(left_frame)
@@ -3007,29 +4995,34 @@ class MeishiBotGUI:
         )
         self.lbl_pick_mode_bar.pack(side="left", padx=2)
         ttk.Button(
-            canvas_bar, text="🖱恢复测点", width=9, command=lambda: self._switch_pick_mode("test_click")
+            canvas_bar, text="🖱恢复测点", command=lambda: self._switch_pick_mode("test_click")
         ).pack(side="left", padx=4)
         self.lbl_cur_card_hint = ttk.Label(
             canvas_bar, text="画笔:未选", foreground="#555555", font=("Microsoft YaHei", 9)
         )
         self.lbl_cur_card_hint.pack(side="left", padx=6)
-        ttk.Button(canvas_bar, text="📷截图", width=6, command=self.save_snapshot_for_ai).pack(side="right", padx=2)
+        ttk.Button(canvas_bar, text="📷截图", command=self.save_snapshot_for_ai).pack(side="right", padx=2)
         self.lbl_fps = ttk.Label(canvas_bar, text="[0 FPS]", foreground="#2e7d32", width=8)
         self.lbl_fps.pack(side="right", padx=2)
 
-        self.canvas = tk.Canvas(left_frame, bg="#1e1e1e", width=660, height=480, cursor="crosshair")
-        self.canvas.pack(fill="both", expand=True, pady=1)
+        self.canvas_stage = tk.Frame(left_frame, bg="#1e1f20", bd=0, highlightthickness=0)
+        self.canvas_stage.pack(fill="both", expand=True, pady=1)
+        self.canvas_stage.bind("<Configure>", self._on_canvas_stage_configure)
+
+        self.canvas = tk.Canvas(self.canvas_stage, bg="#0e0f10", width=660, height=412, cursor="crosshair")
+        self.canvas.place(relx=0.5, rely=0.5, anchor="center", width=660, height=412)
         self.canvas.bind("<Button-1>", self._on_canvas_left_click)
         self.canvas.bind("<ButtonPress-3>", self._on_canvas_right_down)
         self.canvas.bind("<B3-Motion>", self._on_canvas_right_drag)
         self.canvas.bind("<ButtonRelease-3>", self._on_canvas_right_up)
         self.canvas.bind("<Configure>", self._on_canvas_resize)
 
-        # --- Zones 1, 2, 3 共用右侧主区域（3 个清晰页签 + 内部按分类折叠展开框） ---
+        # --- Zones 1, 2, 3 共用右侧主区域（类 Gemini 圆角胶囊导航 + 水平滑动切换） ---
         right_frame = ttk.Frame(mid_pane)
+        self.right_frame = right_frame
         mid_pane.add(right_frame, weight=2)
 
-        self.notebook = ttk.Notebook(right_frame)
+        self.notebook = SlidingTabStack(right_frame, animations_enabled=self.var_ui_animations.get())
         self.notebook.pack(fill="both", expand=True)
 
         self._build_tab_deck_config()
@@ -3038,9 +5031,10 @@ class MeishiBotGUI:
 
     # ---- Zone 1: 卡组配置区（方案管理 + 录入卡片库 + 布阵落点 + 角色/火苗/移动板块 + 进图开战/模板/结算） ----
     def _build_tab_deck_config(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.tab_deck_cfg = tab
-        self.notebook.add(tab, text="1.卡组配置")
+        tab_wrap = ScrollableTabFrame(self.notebook, padding=5)
+        self.tab_deck_cfg = tab_wrap
+        self.notebook.add(tab_wrap, text="1.卡组配置")
+        tab = tab_wrap.inner
 
         # 折叠框 A：卡组方案管理
         self.sec_deck_mgr = self._make_section(
@@ -3052,12 +5046,12 @@ class MeishiBotGUI:
         )
         drow = ttk.Frame(self.sec_deck_mgr.body)
         drow.pack(fill="x", pady=1)
-        ttk.Button(drow, text="➕新建", width=6, command=self._create_deck).pack(side="left", padx=1)
-        ttk.Button(drow, text="📑复制", width=6, command=self._clone_deck).pack(side="left", padx=1)
-        ttk.Button(drow, text="✏改名", width=6, command=self._rename_deck).pack(side="left", padx=1)
-        ttk.Button(drow, text="🗑删", width=4, command=self._delete_deck).pack(side="left", padx=1)
-        ttk.Button(drow, text="💾导出", width=6, command=self._export_deck).pack(side="left", padx=1)
-        ttk.Button(drow, text="📂导入", width=6, command=self._import_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="➕新建", command=self._create_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="📑复制", command=self._clone_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="✏改名", command=self._rename_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="🗑删", command=self._delete_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="💾导出", command=self._export_deck).pack(side="left", padx=1)
+        ttk.Button(drow, text="📂导入", command=self._import_deck).pack(side="left", padx=1)
 
         # 折叠框 B：卡片库（录入新卡 / 改坐标 / 火苗 / 分层）
         self.sec_cards = self._make_section(
@@ -3124,25 +5118,25 @@ class MeishiBotGUI:
         erow3.pack(side="bottom", fill="x", pady=1)
         self.var_insert_after = tk.BooleanVar(value=True)
         ttk.Checkbutton(erow3, text="📌新步插在选中后", variable=self.var_insert_after).pack(side="left", padx=2)
+        ttk.Button(erow3, text="🗑删", command=self._del_place_step).pack(side="left", padx=2)
+        ttk.Button(erow3, text="⏱全改", command=self._batch_set_delay).pack(side="left", padx=2)
+        ttk.Button(erow3, text="⚡测", command=self._test_single_place).pack(side="left", padx=2)
         ttk.Button(erow3, text="📐对齐坐标", command=self._open_rescale_coords_dialog).pack(side="right", padx=1)
         ttk.Button(erow3, text="🔄批量换卡", command=self._batch_replace_place_card).pack(side="right", padx=1)
 
         erow2 = ttk.Frame(self.sec_placements.body)
         erow2.pack(side="bottom", fill="x", pady=1)
-        ttk.Button(erow2, text="🟢加放卡", width=7, command=lambda: self._switch_pick_mode("add_place")).pack(side="left", padx=1)
-        ttk.Button(erow2, text="🔵改点", width=6, command=lambda: self._switch_pick_mode("update_place_xy")).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⬆", width=3, command=lambda: self._move_place_step(-1)).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⬇", width=3, command=lambda: self._move_place_step(1)).pack(side="left", padx=1)
-        ttk.Button(erow2, text="🎯移至", width=6, command=self._move_place_to_index).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⏯开关", width=5, command=self._toggle_place_enabled).pack(side="left", padx=1)
-        ttk.Button(erow2, text="🗑删", width=4, command=self._del_place_step).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⏱全改", width=5, command=self._batch_set_delay).pack(side="left", padx=1)
-        ttk.Button(erow2, text="⚡测", width=4, command=self._test_single_place).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🟢加放卡", command=lambda: self._switch_pick_mode("add_place")).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🔵改点", command=lambda: self._switch_pick_mode("update_place_xy")).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⬆", command=lambda: self._move_place_step(-1)).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⬇", command=lambda: self._move_place_step(1)).pack(side="left", padx=1)
+        ttk.Button(erow2, text="🎯移至", command=self._move_place_to_index).pack(side="left", padx=1)
+        ttk.Button(erow2, text="⏯开关", command=self._toggle_place_enabled).pack(side="left", padx=1)
 
         erow1 = ttk.Frame(self.sec_placements.body)
         erow1.pack(side="bottom", fill="x", pady=1)
         ttk.Label(erow1, text="卡:").pack(side="left")
-        self.edit_card_combo = ttk.Combobox(erow1, width=10, state="readonly")
+        self.edit_card_combo = ModernDropdown(erow1, width=10, state="readonly")
         self.edit_card_combo.pack(side="left", padx=2)
         ttk.Label(erow1, text="X:").pack(side="left")
         self.ent_px = ttk.Entry(erow1, width=5)
@@ -3153,7 +5147,7 @@ class MeishiBotGUI:
         ttk.Label(erow1, text="等:").pack(side="left")
         self.ent_delay = ttk.Entry(erow1, width=4)
         self.ent_delay.pack(side="left", padx=1)
-        ttk.Button(erow1, text="✔应用", width=6, command=self._apply_place_edit).pack(side="left", padx=2)
+        ttk.Button(erow1, text="✔应用", command=self._apply_place_edit).pack(side="left", padx=2)
 
         self.tree_place = ttk.Treeview(
             self.sec_placements.body, columns=("idx", "enabled", "card", "pos", "delay"), show="headings", height=6
@@ -3210,9 +5204,9 @@ class MeishiBotGUI:
         ttk.Label(hrow2, text="点:").pack(side="left")
         self.ent_hero_clicks = ttk.Entry(hrow2, width=2)
         self.ent_hero_clicks.pack(side="left", padx=1)
-        ttk.Button(hrow2, text="存", width=3, command=self._save_hero_ui).pack(side="left", padx=1)
-        ttk.Button(hrow2, text="🧑设位", width=6, command=lambda: self._switch_pick_mode("set_hero")).pack(side="left", padx=1)
-        ttk.Button(hrow2, text="⚡测", width=4, command=self._test_place_hero).pack(side="left", padx=1)
+        ttk.Button(hrow2, text="存", command=self._save_hero_ui).pack(side="left", padx=1)
+        ttk.Button(hrow2, text="🧑设位", command=lambda: self._switch_pick_mode("set_hero")).pack(side="left", padx=1)
+        ttk.Button(hrow2, text="⚡测", command=self._test_place_hero).pack(side="left", padx=1)
 
         self.var_auto_fire = tk.BooleanVar(value=self.config.get("auto_collect_fire", False))
         self.var_wait_fire = tk.BooleanVar(value=self.config.get("wait_for_fire", True))
@@ -3240,18 +5234,18 @@ class MeishiBotGUI:
         mrow1.pack(fill="x", pady=1)
         ttk.Checkbutton(mrow1, text="延后队列防漏", variable=self.var_moving_tiles, command=self._update_fire_cfg).pack(side="left", padx=2)
         ttk.Label(mrow1, text="板块:").pack(side="left", padx=(4, 1))
-        self.bind_anchor_combo = ttk.Combobox(
+        self.bind_anchor_combo = ModernDropdown(
             mrow1, textvariable=self.var_bind_anchor, values=["(固定坐标)"], width=12, state="readonly"
         )
         self.bind_anchor_combo.pack(side="left", padx=1)
-        ttk.Button(mrow1, text="🔗绑选中步", width=9, command=self._bind_selected_place_to_anchor).pack(side="right", padx=1)
+        ttk.Button(mrow1, text="🔗绑选中步", command=self._bind_selected_place_to_anchor).pack(side="right", padx=1)
 
         mrow2 = ttk.Frame(self.sec_moving_tiles.body)
         mrow2.pack(fill="x", pady=1)
-        ttk.Button(mrow2, text="➕框锚点", width=8, command=lambda: self._switch_pick_mode("add_moving_anchor")).pack(side="left", padx=1)
-        ttk.Button(mrow2, text="📐框轨道", width=8, command=lambda: self._switch_pick_mode("set_anchor_corridor")).pack(side="left", padx=1)
-        ttk.Button(mrow2, text="🗑删板块", width=7, command=self._delete_selected_anchor).pack(side="left", padx=1)
-        ttk.Button(mrow2, text="⚡测追踪", width=7, command=self._test_track_selected_anchor).pack(side="right", padx=1)
+        ttk.Button(mrow2, text="➕框锚点", command=lambda: self._switch_pick_mode("add_moving_anchor")).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="📐框轨道", command=lambda: self._switch_pick_mode("set_anchor_corridor")).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="🗑删板块", command=self._delete_selected_anchor).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="⚡测追踪", command=self._test_track_selected_anchor).pack(side="right", padx=1)
 
         # 折叠框 E：进图开战、识别模板与结算收尾
         self.sec_enter_finish = self._make_section(
@@ -3268,7 +5262,7 @@ class MeishiBotGUI:
         tpl_bar.pack(fill="x", pady=1)
         self.lbl_templates = ttk.Label(tpl_bar, text="", foreground="blue")
         self.lbl_templates.pack(side="left")
-        ttk.Button(tpl_bar, text="清专属", width=6, command=self._clear_profile_templates).pack(side="right", padx=1)
+        ttk.Button(tpl_bar, text="清专属", command=self._clear_profile_templates).pack(side="right", padx=1)
         self._refresh_template_status()
 
         self.var_continue_resets = tk.BooleanVar(value=self.config.get("continue_resets_battle", False))
@@ -3283,9 +5277,9 @@ class MeishiBotGUI:
         ent_hdr = ttk.Frame(ef_body)
         ent_hdr.pack(fill="x", pady=(2, 0))
         ttk.Label(ent_hdr, text="📌 房间选卡开战步骤:", font=("Microsoft YaHei", 8, "bold")).pack(side="left")
-        ttk.Button(ent_hdr, text="🚀测开战", width=7, command=self._test_run_enter).pack(side="right", padx=1)
-        ttk.Button(ent_hdr, text="🗑删", width=4, command=self._del_enter_step).pack(side="right", padx=1)
-        ttk.Button(ent_hdr, text="➕加进图", width=8, command=lambda: self._switch_pick_mode("add_enter")).pack(side="right", padx=1)
+        ttk.Button(ent_hdr, text="🚀测开战", command=self._test_run_enter).pack(side="right", padx=1)
+        ttk.Button(ent_hdr, text="🗑删", command=self._del_enter_step).pack(side="right", padx=1)
+        ttk.Button(ent_hdr, text="➕加进图", command=lambda: self._switch_pick_mode("add_enter")).pack(side="right", padx=1)
 
         self.tree_enter = ttk.Treeview(ef_body, columns=("name", "x", "y", "delay"), show="headings", height=3)
         for col, title, w in [("name", "开战步骤", 145), ("x", "X", 50), ("y", "Y", 50), ("delay", "等(s)", 46)]:
@@ -3297,10 +5291,10 @@ class MeishiBotGUI:
         fin_hdr = ttk.Frame(ef_body)
         fin_hdr.pack(fill="x", pady=(3, 0))
         ttk.Label(fin_hdr, text="🏁 结算翻牌收尾步骤(全关通用):", font=("Microsoft YaHei", 8, "bold")).pack(side="left")
-        ttk.Button(fin_hdr, text="⚡测收尾", width=7, command=self._test_run_finish).pack(side="right", padx=1)
-        ttk.Button(fin_hdr, text="🗑删", width=4, command=self._del_finish_step).pack(side="right", padx=1)
-        ttk.Button(fin_hdr, text="⏱改等", width=5, command=self._edit_finish_delay).pack(side="right", padx=1)
-        ttk.Button(fin_hdr, text="➕加收尾", width=8, command=lambda: self._switch_pick_mode("add_finish")).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="⚡测收尾", command=self._test_run_finish).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="🗑删", command=self._del_finish_step).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="⏱改等", command=self._edit_finish_delay).pack(side="right", padx=1)
+        ttk.Button(fin_hdr, text="➕加收尾", command=lambda: self._switch_pick_mode("add_finish")).pack(side="right", padx=1)
 
         self.tree_finish = ttk.Treeview(ef_body, columns=("name", "x", "y", "delay"), show="headings", height=3)
         for col, title, w in [("name", "收尾步骤", 130), ("x", "X", 50), ("y", "Y", 50), ("delay", "等(s)", 46)]:
@@ -3311,9 +5305,10 @@ class MeishiBotGUI:
 
     # ---- Zone 2: 账号管理区（多账号管理 + 独立浏览器启动 + 自动登录 + 掉线自动重启重登） ----
     def _build_tab_accounts(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.tab_accounts = tab
-        self.notebook.add(tab, text="2.账号管理")
+        tab_wrap = ScrollableTabFrame(self.notebook, padding=5)
+        self.tab_accounts = tab_wrap
+        self.notebook.add(tab_wrap, text="2.账号管理")
+        tab = tab_wrap.inner
 
         detected = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
         if detected and not self.config.get("ffbrowser_path"):
@@ -3331,18 +5326,18 @@ class MeishiBotGUI:
         abar2 = ttk.Frame(self.sec_accounts.body)
         abar2.pack(side="bottom", fill="x", pady=2)
         ttk.Button(abar2, text="🚀启动FFBrowser", command=self._launch_selected_account_browser).pack(side="left", padx=2)
-        ttk.Button(abar2, text="👁看此号", width=7, command=self._view_selected_account_window).pack(side="left", padx=1)
-        ttk.Button(abar2, text="🔑自动登录", width=9, command=self._run_selected_account_login).pack(side="left", padx=1)
-        ttk.Button(abar2, text="🔄重开重登", width=9, command=self._manual_reopen_selected_account).pack(side="left", padx=1)
+        ttk.Button(abar2, text="👁看此号", command=self._view_selected_account_window).pack(side="left", padx=1)
+        ttk.Button(abar2, text="🔑自动登录", command=self._run_selected_account_login).pack(side="left", padx=1)
+        ttk.Button(abar2, text="🔄重开重登", command=self._manual_reopen_selected_account).pack(side="left", padx=1)
 
         abar1 = ttk.Frame(self.sec_accounts.body)
         abar1.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(abar1, text="➕加号", width=6, command=self._add_account).pack(side="left", padx=1)
-        ttk.Button(abar1, text="✏改", width=4, command=self._edit_account).pack(side="left", padx=1)
-        ttk.Button(abar1, text="🗑删", width=4, command=self._delete_account).pack(side="left", padx=1)
-        ttk.Button(abar1, text="👑切角色", width=8, command=self._cycle_account_role).pack(side="left", padx=2)
-        ttk.Button(abar1, text="☑选联刷", width=8, command=self._toggle_account_team_enabled).pack(side="left", padx=1)
-        ttk.Button(abar1, text="📋跨号复制", width=9, command=self._copy_deck_from_other_account).pack(side="right", padx=1)
+        ttk.Button(abar1, text="➕加号", command=self._add_account).pack(side="left", padx=1)
+        ttk.Button(abar1, text="✏改", command=self._edit_account).pack(side="left", padx=1)
+        ttk.Button(abar1, text="🗑删", command=self._delete_account).pack(side="left", padx=1)
+        ttk.Button(abar1, text="👑切角色", command=self._cycle_account_role).pack(side="left", padx=2)
+        ttk.Button(abar1, text="☑选联刷", command=self._toggle_account_team_enabled).pack(side="left", padx=1)
+        ttk.Button(abar1, text="📋跨号复制", command=self._copy_deck_from_other_account).pack(side="right", padx=1)
 
         self.tree_accounts = ttk.Treeview(
             self.sec_accounts.body,
@@ -3377,13 +5372,13 @@ class MeishiBotGUI:
 
         prow1 = ttk.Frame(self.sec_login_pts.body)
         prow1.pack(fill="x", pady=1)
-        ttk.Button(prow1, text="📍弹登录", width=7, command=lambda: self._switch_pick_mode("pick_login_open")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍切登录", width=7, command=lambda: self._switch_pick_mode("pick_login_tab")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍账号框", width=7, command=lambda: self._switch_pick_mode("pick_login_user")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍密码框", width=7, command=lambda: self._switch_pick_mode("pick_login_pass")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="📍登录钮", width=7, command=lambda: self._switch_pick_mode("pick_login_submit")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="➕进服", width=6, command=lambda: self._switch_pick_mode("add_login_after")).pack(side="left", padx=1)
-        ttk.Button(prow1, text="🗑清", width=3, command=self._clear_login_after_clicks).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍弹登录", command=lambda: self._switch_pick_mode("pick_login_open")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍切登录", command=lambda: self._switch_pick_mode("pick_login_tab")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍账号框", command=lambda: self._switch_pick_mode("pick_login_user")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍密码框", command=lambda: self._switch_pick_mode("pick_login_pass")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="📍登录钮", command=lambda: self._switch_pick_mode("pick_login_submit")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="➕进服", command=lambda: self._switch_pick_mode("add_login_after")).pack(side="left", padx=1)
+        ttk.Button(prow1, text="🗑清", command=self._clear_login_after_clicks).pack(side="left", padx=1)
 
         prow2 = ttk.Frame(self.sec_login_pts.body)
         prow2.pack(fill="x", pady=1)
@@ -3412,9 +5407,10 @@ class MeishiBotGUI:
 
     # ---- Zone 3: 计划刷关 / 直接刷关区（直接启动 + 多套命名刷关计划 + 双人同步不同卡组 + 分类关卡库） ----
     def _build_tab_stage_plan(self):
-        tab = ttk.Frame(self.notebook, padding=5)
-        self.tab_stage_plan = tab
-        self.notebook.add(tab, text="3.刷关计划")
+        tab_wrap = ScrollableTabFrame(self.notebook, padding=5)
+        self.tab_stage_plan = tab_wrap
+        self.notebook.add(tab_wrap, text="3.刷关计划")
+        tab = tab_wrap.inner
 
         # 顶部常驻：直接刷关与双人组队启停区
         run_card = ttk.LabelFrame(tab, text="▶ 直接刷关 / 双人同步联刷控制", padding=5)
@@ -3422,31 +5418,27 @@ class MeishiBotGUI:
 
         rrow1 = ttk.Frame(run_card)
         rrow1.pack(fill="x", pady=1)
-        self.btn_start = tk.Button(
+        self.btn_start = RoundedPillButton(
             rrow1,
             text="▶ 启动后台自动闯关 (F11)",
-            bg="#28a745",
+            bg="#1e8e3e",
             fg="white",
             font=("Microsoft YaHei", 10, "bold"),
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=4,
-            cursor="hand2",
+            padx=14,
+            pady=5,
+            radius=12,
             command=self.toggle_bot,
         )
         self.btn_start.pack(side="left", padx=2)
-        self.btn_team_start = tk.Button(
+        self.btn_team_start = RoundedPillButton(
             rrow1,
-            text="🤝 双人组队联刷",
-            bg="#2563eb",
+            text="🤝 组队联刷",
+            bg="#4f8ef7",
             fg="white",
             font=("Microsoft YaHei", 10, "bold"),
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=4,
-            cursor="hand2",
+            padx=12,
+            pady=5,
+            radius=12,
             command=self.toggle_team_bot,
         )
         self.btn_team_start.pack(side="left", padx=4)
@@ -3454,28 +5446,40 @@ class MeishiBotGUI:
             rrow1, text="🏆 已刷: 0 次", foreground="#1565c0", font=("Microsoft YaHei", 9, "bold")
         )
         self.lbl_clear_count.pack(side="left", padx=4)
-        ttk.Button(rrow1, text="清零", width=4, command=self._reset_clear_count).pack(side="right", padx=1)
+        ttk.Button(rrow1, text="清零", command=self._reset_clear_count).pack(side="right", padx=1)
 
         rrow2 = ttk.Frame(run_card)
         rrow2.pack(fill="x", pady=(3, 1))
+        # 右侧先固定【目标次数 + 步进框 + (0无限)】，确保永不被右侧截断，左侧选关下拉框自动伸缩
+        self.lbl_target_hint = ttk.Label(rrow2, text="(0无限)", foreground="#94a3b8", font=("Microsoft YaHei", 8))
+        self.lbl_target_hint.pack(side="right", padx=(2, 2))
+        self.var_target_clears = tk.StringVar(value="0")
+        self.spn_target_clears = ttk.Spinbox(
+            rrow2, from_=0, to=9999, width=5, textvariable=self.var_target_clears,
+            command=self._on_target_clears_change,
+        )
+        self.spn_target_clears.pack(side="right", padx=2)
+        self.spn_target_clears.bind("<Return>", lambda _: self._on_target_clears_change())
+        self.spn_target_clears.bind("<FocusOut>", lambda _: self._on_target_clears_change())
+        self.spn_target_clears.bind("<KeyRelease>", lambda _: self._on_target_clears_change(silent_invalid=True))
+        ttk.Label(rrow2, text="目标次数:", font=("Microsoft YaHei", 9)).pack(side="right", padx=(8, 2))
+
         ttk.Label(rrow2, text="🗺直接选关:", font=("Microsoft YaHei", 9)).pack(side="left", padx=(2, 2))
-        self.quick_stage_combo = ttk.Combobox(
-            rrow2, textvariable=self.var_quick_stage, width=16, state="readonly"
+        self.quick_stage_combo = ModernDropdown(
+            rrow2, textvariable=self.var_quick_stage, width=14, state="readonly"
         )
         self.quick_stage_combo.pack(side="left", padx=2, fill="x", expand=True)
         self.quick_stage_combo.bind("<<ComboboxSelected>>", self._on_quick_stage_select)
 
-        ttk.Label(rrow2, text="目标次数:", font=("Microsoft YaHei", 9)).pack(side="left", padx=(6, 1))
-        self.var_target_clears = tk.StringVar(value="0")
-        self.spn_target_clears = ttk.Spinbox(
-            rrow2, from_=0, to=9999, width=4, textvariable=self.var_target_clears,
-            command=self._on_target_clears_change,
+        rrow3 = ttk.Frame(run_card)
+        rrow3.pack(fill="x", pady=(3, 0))
+        self.lbl_eta_summary = ttk.Label(
+            rrow3,
+            text="⏱ 预计时间：设置目标次数或刷关计划后，首局起实时推算剩余耗时",
+            foreground="#38bdf8",
+            font=("Microsoft YaHei", 8, "bold"),
         )
-        self.spn_target_clears.pack(side="left", padx=1)
-        self.spn_target_clears.bind("<Return>", lambda _: self._on_target_clears_change())
-        self.spn_target_clears.bind("<FocusOut>", lambda _: self._on_target_clears_change())
-        self.spn_target_clears.bind("<KeyRelease>", lambda _: self._on_target_clears_change(silent_invalid=True))
-        ttk.Label(rrow2, text="(0无限)", foreground="#777777", font=("Microsoft YaHei", 8)).pack(side="left", padx=(1, 2))
+        self.lbl_eta_summary.pack(side="left", padx=2)
 
         # 折叠框 1：多套命名刷关计划队列（支持创建不同计划 + 双人同步各自指定不同卡组）
         self.sec_stage_plan = self._make_section(
@@ -3489,14 +5493,14 @@ class MeishiBotGUI:
         plan_sel_bar = ttk.Frame(self.sec_stage_plan.body)
         plan_sel_bar.pack(fill="x", pady=1)
         ttk.Label(plan_sel_bar, text="当前计划:").pack(side="left", padx=2)
-        self.plan_name_combo = ttk.Combobox(
+        self.plan_name_combo = ModernDropdown(
             plan_sel_bar, textvariable=self.var_active_plan_name, width=13, state="readonly"
         )
         self.plan_name_combo.pack(side="left", padx=2)
         self.plan_name_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_plan_name_select())
-        ttk.Button(plan_sel_bar, text="➕新计划", width=7, command=self._create_named_stage_plan).pack(side="left", padx=1)
-        ttk.Button(plan_sel_bar, text="✏改名", width=5, command=self._rename_named_stage_plan).pack(side="left", padx=1)
-        ttk.Button(plan_sel_bar, text="🗑删", width=4, command=self._delete_named_stage_plan).pack(side="left", padx=1)
+        ttk.Button(plan_sel_bar, text="➕新计划", command=self._create_named_stage_plan).pack(side="left", padx=1)
+        ttk.Button(plan_sel_bar, text="✏改名", command=self._rename_named_stage_plan).pack(side="left", padx=1)
+        ttk.Button(plan_sel_bar, text="🗑删", command=self._delete_named_stage_plan).pack(side="left", padx=1)
 
         prow_top = ttk.Frame(self.sec_stage_plan.body)
         prow_top.pack(fill="x", pady=1)
@@ -3515,13 +5519,13 @@ class MeishiBotGUI:
 
         pbar = ttk.Frame(self.sec_stage_plan.body)
         pbar.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(pbar, text="➕加关卡", width=8, command=self._add_stage_plan_item).pack(side="left", padx=1)
-        ttk.Button(pbar, text="✏改次数/卡组", width=11, command=self._edit_stage_plan_item).pack(side="left", padx=1)
-        ttk.Button(pbar, text="⬆", width=3, command=lambda: self._move_stage_plan_item(-1)).pack(side="left", padx=1)
-        ttk.Button(pbar, text="⬇", width=3, command=lambda: self._move_stage_plan_item(1)).pack(side="left", padx=1)
-        ttk.Button(pbar, text="⏯开关", width=5, command=self._toggle_stage_plan_item).pack(side="left", padx=1)
-        ttk.Button(pbar, text="🗑删", width=4, command=self._delete_stage_plan_item).pack(side="left", padx=1)
-        ttk.Button(pbar, text="🔄清进度", width=7, command=self._reset_stage_plan_progress).pack(side="right", padx=1)
+        ttk.Button(pbar, text="➕加关卡", command=self._add_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="✏改次数/卡组", command=self._edit_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⬆", command=lambda: self._move_stage_plan_item(-1)).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⬇", command=lambda: self._move_stage_plan_item(1)).pack(side="left", padx=1)
+        ttk.Button(pbar, text="⏯开关", command=self._toggle_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="🗑删", command=self._delete_stage_plan_item).pack(side="left", padx=1)
+        ttk.Button(pbar, text="🔄清进度", command=self._reset_stage_plan_progress).pack(side="right", padx=1)
 
         self.tree_stage_plan = ttk.Treeview(
             self.sec_stage_plan.body,
@@ -3554,24 +5558,24 @@ class MeishiBotGUI:
         cat_bar = ttk.Frame(self.sec_stage_catalog.body)
         cat_bar.pack(fill="x", pady=1)
         ttk.Label(cat_bar, text="分类:").pack(side="left", padx=2)
-        self.stage_cat_combo = ttk.Combobox(
+        self.stage_cat_combo = ModernDropdown(
             cat_bar, textvariable=self.var_stage_cat_filter, width=11, state="readonly"
         )
         self.stage_cat_combo.pack(side="left", padx=2)
         self.stage_cat_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_stage_cat_filter_change())
-        ttk.Button(cat_bar, text="➕新类", width=6, command=self._add_stage_category).pack(side="left", padx=1)
-        ttk.Button(cat_bar, text="✏改类", width=5, command=self._rename_stage_category).pack(side="left", padx=1)
-        ttk.Button(cat_bar, text="🗑删类", width=5, command=self._delete_stage_category).pack(side="left", padx=1)
-        ttk.Button(cat_bar, text="📥内置全关", width=9, command=self._import_builtin_stage_catalog).pack(side="right", padx=1)
+        ttk.Button(cat_bar, text="➕新类", command=self._add_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="✏改类", command=self._rename_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="🗑删类", command=self._delete_stage_category).pack(side="left", padx=1)
+        ttk.Button(cat_bar, text="📥内置全关", command=self._import_builtin_stage_catalog).pack(side="right", padx=1)
 
         sbar = ttk.Frame(self.sec_stage_catalog.body)
         sbar.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(sbar, text="➕加关", width=6, command=self._add_stage_entry).pack(side="left", padx=1)
-        ttk.Button(sbar, text="✏改关", width=5, command=self._edit_stage_entry).pack(side="left", padx=1)
-        ttk.Button(sbar, text="🗑删关", width=5, command=self._delete_stage_entry).pack(side="left", padx=1)
-        ttk.Button(sbar, text="➡加进计划", width=9, command=self._quick_add_selected_stage_to_plan).pack(side="left", padx=2)
-        ttk.Button(sbar, text="🧭编路线", width=7, command=self._open_nav_editor_for_selected).pack(side="left", padx=1)
-        ttk.Button(sbar, text="🧪测进关", width=7, command=self._test_navigate_selected_stage).pack(side="right", padx=1)
+        ttk.Button(sbar, text="➕加关", command=self._add_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="✏改关", command=self._edit_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="🗑删关", command=self._delete_stage_entry).pack(side="left", padx=1)
+        ttk.Button(sbar, text="➡加进计划", command=self._quick_add_selected_stage_to_plan).pack(side="left", padx=2)
+        ttk.Button(sbar, text="🧭编路线", command=self._open_nav_editor_for_selected).pack(side="left", padx=1)
+        ttk.Button(sbar, text="🧪测进关", command=self._test_navigate_selected_stage).pack(side="right", padx=1)
 
         self.tree_stages = ttk.Treeview(
             self.sec_stage_catalog.body,
@@ -3611,7 +5615,7 @@ class MeishiBotGUI:
             ("global_member", "🤝 全局队员跟随入房(共用)"),
             ("global_exit", "🔙 全局退房回地图(换关共用)"),
         ]
-        self.nav_scope_combo = ttk.Combobox(
+        self.nav_scope_combo = ModernDropdown(
             nrow1,
             values=[lbl for _, lbl in self._nav_scope_labels],
             width=26,
@@ -3620,17 +5624,17 @@ class MeishiBotGUI:
         self.nav_scope_combo.current(0)
         self.nav_scope_combo.pack(side="left", padx=2, fill="x", expand=True)
         self.nav_scope_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_nav_scope_change())
-        ttk.Button(nrow1, text="🧪测路线", width=7, command=self._test_current_nav_route).pack(side="right", padx=1)
+        ttk.Button(nrow1, text="🧪测路线", command=self._test_current_nav_route).pack(side="right", padx=1)
 
         nbar = ttk.Frame(self.sec_stage_nav.body)
         nbar.pack(side="bottom", fill="x", pady=2)
-        ttk.Button(nbar, text="📍录坐标", width=7, command=lambda: self._switch_pick_mode("add_nav_click")).pack(side="left", padx=1)
-        ttk.Button(nbar, text="🖼框找图", width=7, command=lambda: self._switch_pick_mode("add_nav_template")).pack(side="left", padx=1)
-        ttk.Button(nbar, text="🔤识字找关", width=9, command=self._add_nav_ocr_step).pack(side="left", padx=1)
-        ttk.Button(nbar, text="⏱改等", width=5, command=self._edit_nav_step_delay).pack(side="left", padx=1)
-        ttk.Button(nbar, text="⬆", width=3, command=lambda: self._move_nav_step(-1)).pack(side="left", padx=1)
-        ttk.Button(nbar, text="⬇", width=3, command=lambda: self._move_nav_step(1)).pack(side="left", padx=1)
-        ttk.Button(nbar, text="🗑删", width=4, command=self._delete_nav_step).pack(side="left", padx=1)
+        ttk.Button(nbar, text="📍录坐标", command=lambda: self._switch_pick_mode("add_nav_click")).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🖼框找图", command=lambda: self._switch_pick_mode("add_nav_template")).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🔤识字找关", command=self._add_nav_ocr_step).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⏱改等", command=self._edit_nav_step_delay).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⬆", command=lambda: self._move_nav_step(-1)).pack(side="left", padx=1)
+        ttk.Button(nbar, text="⬇", command=lambda: self._move_nav_step(1)).pack(side="left", padx=1)
+        ttk.Button(nbar, text="🗑删", command=self._delete_nav_step).pack(side="left", padx=1)
 
         self.tree_nav_steps = ttk.Treeview(
             self.sec_stage_nav.body,
@@ -3649,125 +5653,264 @@ class MeishiBotGUI:
             self.tree_nav_steps.column(col, width=w, anchor="center")
         self.tree_nav_steps.pack(fill="both", expand=True, pady=2)
 
-    # ---- Zone 4: 独立【⚙ 系统设置】统一配置弹窗 ----
+    # ---- Zone 4: 独立【⚙ 系统设置】统一配置弹窗（高分屏 DPI 自适应，绝不裁切挤压） ----
+    def _get_dpi_scale(self) -> float:
+        try:
+            return max(1.0, min(2.25, float(self.root.winfo_fpixels("1i")) / 96.0))
+        except Exception:
+            return 1.25
+
+    def _calc_swatch_card_size(self, dpi: float):
+        """按系统真实字体渲染宽度动态计算色卡宽高，确保 100%~200% DPI 下色卡文字绝不贴边裁切"""
+        try:
+            f = tkfont.Font(font=("Microsoft YaHei", 8, "bold"))
+            max_tw = max(f.measure(f"✓ {UI_THEMES[k]['label']}") for k in THEME_ORDER)
+            lh = f.metrics("linespace")
+        except Exception:
+            max_tw = int(round(110 * dpi))
+            lh = int(round(18 * dpi))
+        w = max(int(round(126 * dpi)), max_tw + int(round(26 * dpi)))
+        h = max(int(round(58 * dpi)), int(round(lh * 2.85)))
+        return w, h
+
+    def _redraw_theme_swatches(self):
+        cards = getattr(self, "_theme_swatch_cards", None)
+        if not cards:
+            return
+        cur_th = self._cur_theme()
+        outer_bg = cur_th["card"]
+        dpi = self._get_dpi_scale()
+        w, h = self._calc_swatch_card_size(dpi)
+        for k, cv in list(cards.items()):
+            if not self._widget_alive(cv):
+                cards.pop(k, None)
+                continue
+            td = UI_THEMES[k]
+            is_sel = (k == self.ui_theme_key)
+            cv.configure(bg=outer_bg, width=w, height=h)
+            S = 4
+            W, H = w * S, h * S
+            im = Image.new("RGBA", (W, H), outer_bg)
+            d = ImageDraw.Draw(im)
+            bd_col = (cur_th.get("gold", cur_th["accent"]) if cur_th.get("star_orbit_fx") else cur_th["accent"]) if is_sel else td["border"]
+            bd_w = (2 if is_sel else 1) * S
+            rad = int(round(11 * dpi)) * S
+            d.rounded_rectangle([2, 2, W - 3, H - 3], radius=rad, fill=td["bg"], outline=bd_col, width=bd_w)
+            # 顶部色卡预览条：按比例自适应任意 DPI
+            p = int(W * 0.06)
+            bar_t = int(H * 0.13)
+            bar_b = int(H * 0.44)
+            d.rounded_rectangle([p, bar_t, W - p, bar_b], radius=int(H * 0.10), fill=td["card"], outline=td["border"], width=max(1, S // 2))
+            acc_l = p + int(W * 0.035)
+            acc_r = acc_l + int(W * 0.27)
+            acc_t = bar_t + int((bar_b - bar_t) * 0.22)
+            acc_b = bar_b - int((bar_b - bar_t) * 0.22)
+            d.rounded_rectangle([acc_l, acc_t, acc_r, acc_b], radius=int((acc_b - acc_t) * 0.45), fill=td["accent"])
+            dot_r = max(3 * S, int((bar_b - bar_t) * 0.30))
+            dot_cy = (bar_t + bar_b) // 2
+            d1_cx = W - p - dot_r - int(W * 0.03)
+            d2_cx = d1_cx - dot_r * 2 - int(W * 0.03)
+            d.ellipse([d1_cx - dot_r, dot_cy - dot_r, d1_cx + dot_r, dot_cy + dot_r], fill=td["start_bg"])
+            d.ellipse(
+                [d2_cx - dot_r, dot_cy - dot_r, d2_cx + dot_r, dot_cy + dot_r],
+                fill=td["tab_sel_bg"],
+                outline=td.get("tab_sel_border") or td["border"],
+                width=max(1, S // 2),
+            )
+            if td.get("star_orbit_fx"):
+                _draw_four_point_star(d, W * 0.48, dot_cy, dot_r * 0.95, dot_r * 0.28, td.get("gold", "#edd5a2"))
+                _draw_four_point_star(d, W * 0.60, dot_cy - dot_r * 0.1, dot_r * 0.65, dot_r * 0.20, td.get("pink", "#e896dc"))
+            photo = ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS))
+            cv._swatch_photo = photo
+            cv.delete("all")
+            cv.create_image(0, 0, anchor="nw", image=photo)
+            lbl = td["label"]
+            if is_sel:
+                lbl = f"✓ {lbl}"
+            cv.create_text(
+                w // 2,
+                int(round(h * 0.72)),
+                text=lbl,
+                fill=td["fg"],
+                font=("Microsoft YaHei", 8, "bold" if is_sel else "normal"),
+                anchor="center",
+            )
+
+    def _on_toggle_ui_animations(self):
+        en = bool(self.var_ui_animations.get())
+        self.config["ui_animations"] = en
+        if hasattr(self, "notebook") and hasattr(self.notebook, "set_animations_enabled"):
+            self.notebook.set_animations_enabled(en)
+        self.save_config(silent=True)
+
+    def _on_toggle_lock_game_aspect(self):
+        en = bool(self.var_lock_game_aspect.get())
+        self.config["lock_game_aspect"] = en
+        self._user_dragged_sash = False
+        self._layout_aspect_canvas(auto_balance_sash=en)
+        self.save_config(silent=True)
+        self.log("📐 已开启游戏画面比例锁定（自动居中无黑边）" if en else "📐 已关闭画面比例锁定（铺满左侧区域）")
+
     def _open_settings_dialog(self):
         if self._widget_alive(getattr(self, "_settings_win", None)):
             self._settings_win.lift()
             self._settings_win.focus_force()
             return
         th = self._cur_theme()
+        dpi = self._get_dpi_scale()
         win = tk.Toplevel(self.root)
         self._settings_win = win
+        win.withdraw()
         win.title(f"⚙ 系统设置 - 刷关模拟器 {APP_VERSION}")
-        win.geometry("560x520")
         win.resizable(True, True)
         win.configure(bg=th["card"])
-        apply_win11_titlebar(win, th)
         win.transient(self.root)
 
-        outer = ttk.Frame(win, padding=12)
+        outer = ttk.Frame(win, padding=14)
         outer.pack(fill="both", expand=True)
 
-        # 1. 外观主题配色
-        f_theme = ttk.LabelFrame(outer, text="🎨 界面外观与主题配色", padding=8)
-        f_theme.pack(fill="x", pady=4)
-        t_row = ttk.Frame(f_theme)
-        t_row.pack(fill="x")
-        var_th = tk.StringVar(value=self.ui_theme_key)
-        for k, td in UI_THEMES.items():
-            ttk.Radiobutton(
-                t_row,
-                text=td["label"],
-                value=k,
-                variable=var_th,
-                command=lambda kk=k: self._apply_ui_theme(kk, save=True),
-            ).pack(side="left", padx=8)
-        self.btn_theme = ttk.Button(t_row, text=f"🎨{th['label']}", width=10, command=lambda: (self._cycle_ui_theme(), var_th.set(self.ui_theme_key)))
-        self.btn_theme.pack(side="right", padx=2)
+        # 1. 外观主题配色（10 套 DPI 自适应圆角色卡 2x5 网格 + 滑动动效开关）
+        f_theme = ttk.LabelFrame(outer, text=" 🎨 外观主题配色（点击色卡实时切换，含星轨猫猫同款） ", padding=10)
+        f_theme.pack(fill="x", pady=(0, 8))
+        sw_grid = ttk.Frame(f_theme)
+        sw_grid.pack(fill="x", pady=(0, 6))
+        self._theme_swatch_cards = {}
+        sw_w, sw_h = self._calc_swatch_card_size(dpi)
+        for idx, k in enumerate(THEME_ORDER):
+            r, c = divmod(idx, 5)
+            cv = tk.Canvas(sw_grid, width=sw_w, height=sw_h, bd=0, highlightthickness=0, cursor="hand2", bg=th["card"])
+            cv.grid(row=r, column=c, padx=4, pady=4)
+            cv.bind("<Button-1>", lambda _e, kk=k: self._apply_ui_theme(kk, save=True))
+            self._theme_swatch_cards[k] = cv
+            sw_grid.grid_columnconfigure(c, weight=1)
+        self._redraw_theme_swatches()
 
-        # 2. 画面预览与显示
-        f_view = ttk.LabelFrame(outer, text="🖼 画面预览、显示全图与坐标标记", padding=8)
-        f_view.pack(fill="x", pady=4)
+        anim_row = ttk.Frame(f_theme)
+        anim_row.pack(fill="x", pady=(2, 0))
+        ttk.Checkbutton(
+            anim_row,
+            text="✨ 开启界面切换滑动动画（类 Gemini 丝滑切换效果）",
+            variable=self.var_ui_animations,
+            command=self._on_toggle_ui_animations,
+        ).pack(side="left", padx=2)
+
+        # 2. 画面预览与显示（宽松分排，绝不挤压截断）
+        f_view = ttk.LabelFrame(outer, text=" 🖼 画面预览、比例锁定与坐标标记 ", padding=10)
+        f_view.pack(fill="x", pady=(0, 8))
         vr1 = ttk.Frame(f_view)
-        vr1.pack(fill="x", pady=2)
-        ttk.Checkbutton(vr1, text="开启实时画面预览", variable=self.var_live_preview).pack(side="left", padx=4)
-        ttk.Label(vr1, text="帧率:").pack(side="left", padx=(10, 2))
-        self.fps_combo = ttk.Combobox(
+        vr1.pack(fill="x", pady=(0, 4))
+        ttk.Checkbutton(vr1, text="开启实时画面预览", variable=self.var_live_preview).pack(side="left", padx=(2, 12))
+        ttk.Label(vr1, text="帧率:").pack(side="left", padx=(0, 4))
+        self.fps_combo = ModernDropdown(
             vr1, textvariable=self.var_target_fps, values=["15 FPS", "30 FPS", "60 FPS"], width=8, state="readonly"
         )
-        self.fps_combo.pack(side="left", padx=2)
+        self.fps_combo.pack(side="left", padx=(0, 14))
         ttk.Checkbutton(
             vr1, text="显示落点与坐标标记", variable=self.var_show_markers, command=self._redraw_canvas_overlays
-        ).pack(side="left", padx=10)
+        ).pack(side="left", padx=2)
+
+        vr_asp = ttk.Frame(f_view)
+        vr_asp.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(
+            vr_asp,
+            text="📐 锁定游戏画面原生比例（自动匹配左右分栏，消除上下黑边）",
+            variable=self.var_lock_game_aspect,
+            command=self._on_toggle_lock_game_aspect,
+        ).pack(side="left", padx=2)
 
         vr2 = ttk.Frame(f_view)
-        vr2.pack(fill="x", pady=3)
-        self.btn_crop_view = ttk.Button(vr2, text="✂去白边", width=11, command=self._toggle_preview_crop)
-        self.btn_crop_view.pack(side="left", padx=4)
+        vr2.pack(fill="x")
+        self.btn_crop_view = ttk.Button(vr2, text="✂ 去白边", command=self._toggle_preview_crop)
+        self.btn_crop_view.grid(row=0, column=0, padx=4, sticky="ew")
         self._update_crop_btn_label()
-        ttk.Button(vr2, text="📷保存当前截图", width=13, command=self.save_snapshot_for_ai).pack(side="left", padx=4)
-        ttk.Button(vr2, text="🔍自动寻火苗区", width=13, command=self._manual_auto_locate_fire_roi).pack(side="left", padx=4)
-        ttk.Button(vr2, text="🎯校准火苗数字", width=13, command=self._open_fire_calibrate_dialog).pack(side="left", padx=4)
+        ttk.Button(vr2, text="📷 保存当前截图", command=self.save_snapshot_for_ai).grid(row=0, column=1, padx=4, sticky="ew")
+        ttk.Button(vr2, text="🔍 自动寻火苗区", command=self._manual_auto_locate_fire_roi).grid(row=0, column=2, padx=4, sticky="ew")
+        ttk.Button(vr2, text="🎯 校准火苗数字", command=self._open_fire_calibrate_dialog).grid(row=0, column=3, padx=4, sticky="ew")
+        for col_i in range(4):
+            vr2.grid_columnconfigure(col_i, weight=1, uniform="vbtn")
 
         # 3. 隐身穿透与全局快捷键
-        f_st = ttk.LabelFrame(outer, text="👻 隐身穿透与全局快捷键", padding=8)
-        f_st.pack(fill="x", pady=4)
+        f_st = ttk.LabelFrame(outer, text=" 👻 隐身穿透与全局快捷键 ", padding=10)
+        f_st.pack(fill="x", pady=(0, 8))
         sr1 = ttk.Frame(f_st)
-        sr1.pack(fill="x", pady=2)
+        sr1.pack(fill="x")
         bg_st = th["stealth_on_bg"] if self._stealth_active else th["stealth_bg"]
-        txt_st = "👁恢复显示(F10)" if self._stealth_active else "👻隐身穿透(F10)"
-        self.btn_stealth = tk.Button(
+        txt_st = "👁 恢复显示 (F10)" if self._stealth_active else "👻 隐身穿透 (F10)"
+        self.btn_stealth = RoundedPillButton(
             sr1,
             text=txt_st,
             bg=bg_st,
             fg="#ffffff",
             activebackground=bg_st,
             activeforeground="#ffffff",
+            parent_bg=th["card"],
             font=("Microsoft YaHei", 9, "bold"),
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=4,
-            cursor="hand2",
+            padx=14,
+            pady=5,
+            radius=11,
             command=self.toggle_stealth,
         )
-        self.btn_stealth.pack(side="left", padx=4)
-        ttk.Label(sr1, text="快捷键：F8 = 锁定游戏窗口  |  F10 = 隐身穿透/恢复  |  F11 = 启动/暂停挂机").pack(side="left", padx=8)
+        self.btn_stealth.pack(side="left", padx=(2, 12))
+        ttk.Label(
+            sr1,
+            text="F8 锁窗  ·  F10 隐身穿透/恢复  ·  F11 启停挂机",
+            foreground=th["muted"],
+        ).pack(side="left", padx=2)
 
-        # 4. 浏览器路径、网址与数据目录
-        f_br = ttk.LabelFrame(outer, text="🌐 独立 Flash 浏览器与数据目录", padding=8)
-        f_br.pack(fill="x", pady=4)
+        # 4. 浏览器路径、网址与数据目录（路径独占一行，按钮均分一行，绝不重叠挤压）
+        f_br = ttk.LabelFrame(outer, text=" 🌐 独立 Flash 浏览器与数据目录 ", padding=10)
+        f_br.pack(fill="x", pady=(0, 8))
         detected = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
-        br1 = ttk.Frame(f_br)
-        br1.pack(fill="x", pady=2)
+        br_top = ttk.Frame(f_br)
+        br_top.pack(fill="x", pady=(0, 5))
         self.lbl_ff_path = ttk.Label(
-            br1,
-            text=f"浏览器: {os.path.basename(detected) if detected else '未找到FFBrowser'}",
+            br_top,
+            text=f"当前浏览器：{os.path.basename(detected) if detected else '未找到 FFBrowser（请点击下方选择）'}",
             font=("Microsoft YaHei", 9, "bold"),
         )
-        self.lbl_ff_path.pack(side="left", padx=4)
-        ttk.Button(br1, text="📂打开数据目录", width=13, command=lambda: os.startfile(DATA_DIR)).pack(side="right", padx=2)
-        ttk.Button(br1, text="📥继承旧版数据", width=13, command=self._import_legacy_version_data).pack(side="right", padx=2)
-        ttk.Button(br1, text="📂选择浏览器", width=11, command=self._choose_ffbrowser_path).pack(side="right", padx=2)
+        self.lbl_ff_path.pack(side="left", padx=2)
+
+        br_btns = ttk.Frame(f_br)
+        br_btns.pack(fill="x", pady=(0, 6))
+        ttk.Button(br_btns, text="📂 选择浏览器", command=self._choose_ffbrowser_path).grid(row=0, column=0, padx=4, sticky="ew")
+        ttk.Button(br_btns, text="📥 继承旧版数据", command=self._import_legacy_version_data).grid(row=0, column=1, padx=4, sticky="ew")
+        ttk.Button(br_btns, text="📁 打开数据目录", command=lambda: os.startfile(DATA_DIR)).grid(row=0, column=2, padx=4, sticky="ew")
+        for col_i in range(3):
+            br_btns.grid_columnconfigure(col_i, weight=1, uniform="brbtn")
 
         br2 = ttk.Frame(f_br)
-        br2.pack(fill="x", pady=2)
-        ttk.Label(br2, text="登录网址:").pack(side="left", padx=4)
+        br2.pack(fill="x")
+        ttk.Label(br2, text="登录网址:").pack(side="left", padx=(2, 6))
         self.ent_login_url = ttk.Entry(br2, textvariable=self.var_login_url)
-        self.ent_login_url.pack(side="left", fill="x", expand=True, padx=4)
-        ttk.Button(br2, text="保存网址", width=9, command=self._save_login_url).pack(side="left", padx=2)
+        self.ent_login_url.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ttk.Button(br2, text="💾 保存网址", command=self._save_login_url).pack(side="left")
 
-        # 5. 版本与在线检查更新
-        f_upd = ttk.LabelFrame(outer, text="🔄 版本信息与在线更新", padding=8)
-        f_upd.pack(fill="x", pady=4)
+        # 5. 版本与在线检查更新 + 底部关闭
+        f_upd = ttk.LabelFrame(outer, text=" 🔄 版本信息与在线更新 ", padding=10)
+        f_upd.pack(fill="x", pady=(0, 8))
         ur1 = ttk.Frame(f_upd)
-        ur1.pack(fill="x", pady=2)
-        ttk.Label(ur1, text=f"当前版本：刷关模拟器 v{APP_VERSION} (Flash)", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=4)
-        upd_txt = f"🆕v{self._update_badge_ver}" if self._update_badge_ver else "🔄检查更新"
-        self.btn_update = ttk.Button(ur1, text=upd_txt, width=12, command=lambda: self.check_for_updates(manual=True))
-        self.btn_update.pack(side="right", padx=4)
+        ur1.pack(fill="x")
+        ttk.Label(ur1, text=f"当前版本：刷关模拟器 v{APP_VERSION} (Flash)", font=("Microsoft YaHei", 9, "bold")).pack(side="left", padx=2)
+        upd_txt = f"🆕 发现新版本 v{self._update_badge_ver}" if self._update_badge_ver else "🔄 检查更新"
+        self.btn_update = ttk.Button(ur1, text=upd_txt, command=lambda: self.check_for_updates(manual=True))
+        self.btn_update.pack(side="right", padx=2)
 
-        ttk.Button(outer, text="关闭设置", width=12, command=win.destroy).pack(pady=(8, 0))
+        foot = ttk.Frame(outer)
+        foot.pack(fill="x", pady=(4, 0))
+        ttk.Button(foot, text="✔ 完成并关闭", command=win.destroy).pack(side="right", padx=2)
+
+        # 自动按真实控件所需尺寸居中弹出，任何 DPI 缩放下都完整展示无裁切
+        win.update_idletasks()
+        scr_w = win.winfo_screenwidth()
+        scr_h = win.winfo_screenheight()
+        req_w = min(int(scr_w * 0.88), max(int(round(650 * dpi)), win.winfo_reqwidth() + 20))
+        req_h = min(int(scr_h * 0.90), win.winfo_reqheight() + 14)
+        px = max(20, (scr_w - req_w) // 2)
+        py = max(20, (scr_h - req_h) // 2)
+        win.geometry(f"{req_w}x{req_h}+{px}+{py}")
+        win.minsize(min(req_w, int(scr_w * 0.80)), min(req_h, int(scr_h * 0.80)))
+        win.deiconify()
+        apply_win11_titlebar(win, th)
 
     def _clear_log_box(self):
         if self._widget_alive(getattr(self, "txt_log", None)):
@@ -4266,6 +6409,7 @@ class MeishiBotGUI:
             self.config["preview_crop"] = None
             self.config["auto_crop_preview"] = False
             self._update_crop_btn_label()
+            self._user_dragged_sash = False
             self.save_config(silent=True)
             self.log("↩ 已还原完整窗口预览画面。")
             return
@@ -4281,8 +6425,81 @@ class MeishiBotGUI:
         self.config["preview_crop"] = crop
         self.config["auto_crop_preview"] = True
         self._update_crop_btn_label()
+        if len(crop) == 4 and (crop[3] - crop[1]) > 80:
+            self._game_aspect_ratio = max(0.8, min(2.6, (crop[2] - crop[0]) / float(crop[3] - crop[1])))
+        self._user_dragged_sash = False
+        self._layout_aspect_canvas(auto_balance_sash=True)
         self.save_config(silent=True)
         self.log(f"✂ 已自动裁去多余网页背景，仅展示游戏主体区域 {crop}（所有已保存坐标不受影响）！")
+
+    def _on_mid_pane_sash_release(self, _event=None):
+        if not self._sash_auto_applying:
+            self._user_dragged_sash = True
+        self._layout_aspect_canvas(auto_balance_sash=False)
+
+    def _on_canvas_stage_configure(self, _event=None):
+        if self._layout_aspect_job is not None:
+            try:
+                self.root.after_cancel(self._layout_aspect_job)
+            except Exception:
+                pass
+        self._layout_aspect_job = self.root.after(12, lambda: self._layout_aspect_canvas(auto_balance_sash=False))
+
+    def _layout_aspect_canvas(self, auto_balance_sash: bool = False):
+        """固定游戏实时预览画布为游戏真实画面比例并居中展示，自动校准分栏宽度，彻底消除上下/左右黑边"""
+        self._layout_aspect_job = None
+        if not self._widget_alive(getattr(self, "canvas_stage", None)) or not self._widget_alive(getattr(self, "canvas", None)):
+            return
+        sw = int(self.canvas_stage.winfo_width())
+        sh = int(self.canvas_stage.winfo_height())
+        if sw < 120 or sh < 90:
+            return
+
+        lock_en = bool(self.var_lock_game_aspect.get())
+        if not lock_en:
+            self.canvas.place(x=0, y=0, relx=0.0, rely=0.0, anchor="nw", width=sw, height=sh)
+            self.canvas_w = sw
+            self.canvas_h = sh
+            return
+
+        ratio = max(0.8, min(2.6, float(getattr(self, "_game_aspect_ratio", 16.0 / 10.0))))
+
+        # 自动平衡左右分栏宽度：让左侧宽度恰好等于 sh * ratio，并按 DPI 给右侧工作区留足宽度绝不挤压！
+        if auto_balance_sash and self._widget_alive(getattr(self, "mid_pane", None)):
+            try:
+                pane_w = int(self.mid_pane.winfo_width())
+                dpi = self._get_dpi_scale()
+                if pane_w >= int(round(760 * dpi)):
+                    ideal_left = int(round(sh * ratio)) + 16
+                    min_left = min(int(pane_w * 0.45), int(round(380 * dpi)))
+                    min_right = min(int(pane_w * 0.46), int(round(450 * dpi)))
+                    max_left = max(min_left, pane_w - min_right)
+                    target_sash = max(min_left, min(max_left, ideal_left))
+                    cur_sash = int(self.mid_pane.sashpos(0))
+                    if abs(cur_sash - target_sash) >= 8:
+                        self._sash_auto_applying = True
+                        try:
+                            self.mid_pane.sashpos(0, target_sash)
+                            self.root.update_idletasks()
+                        finally:
+                            self._sash_auto_applying = False
+                        sw = int(self.canvas_stage.winfo_width())
+                        sh = int(self.canvas_stage.winfo_height())
+            except Exception:
+                self._sash_auto_applying = False
+
+        if sw < 120 or sh < 90:
+            return
+        if (sw / float(sh)) > ratio:
+            fit_h = sh
+            fit_w = max(120, min(sw, int(round(sh * ratio))))
+        else:
+            fit_w = sw
+            fit_h = max(90, min(sh, int(round(sw / ratio))))
+
+        self.canvas.place(x=0, y=0, relx=0.5, rely=0.5, anchor="center", width=fit_w, height=fit_h)
+        self.canvas_w = fit_w
+        self.canvas_h = fit_h
 
     def _on_canvas_resize(self, event):
         if event.width > 100 and event.height > 100:
@@ -4413,6 +6630,12 @@ class MeishiBotGUI:
     def _apply_preview_frame(self, resized_img: Image.Image, ow: int, oh: int, scale: float, vox: int = 0, voy: int = 0):
         try:
             dw, dh = resized_img.size
+            if dw >= 120 and dh >= 80:
+                live_ratio = max(0.8, min(2.6, dw / float(dh)))
+                if abs(live_ratio - getattr(self, "_game_aspect_ratio", 1.6)) > 0.025:
+                    self._game_aspect_ratio = live_ratio
+                    if self.var_lock_game_aspect.get():
+                        self._layout_aspect_canvas(auto_balance_sash=not self._user_dragged_sash)
             cox = max(0, (self.canvas_w - dw) // 2)
             coy = max(0, (self.canvas_h - dh) // 2)
             geom_changed = (
@@ -5411,7 +7634,7 @@ class MeishiBotGUI:
         OPT_AUTO = "✨ 默认（普通卡同原卡 / 百变幻鸡自动推断）"
         OPT_SKIP = "🚫 补阵跳过这一格"
         choices = [OPT_AUTO, OPT_SKIP] + card_names
-        cmb = ttk.Combobox(body, values=choices, width=32, state="readonly")
+        cmb = ModernDropdown(body, values=choices, width=32, state="readonly")
         if cur_rc == "__skip__":
             cmb.set(OPT_SKIP)
         elif cur_rc in card_names:
@@ -5542,7 +7765,7 @@ class MeishiBotGUI:
         r1.pack(fill="x", pady=4)
         ttk.Label(r1, text="要被替换的旧卡：", width=16).pack(side="left")
         var_old = tk.StringVar(value=old_choices[default_old_idx])
-        cb_old = ttk.Combobox(r1, textvariable=var_old, values=old_choices, width=24, state="readonly")
+        cb_old = ModernDropdown(r1, textvariable=var_old, values=old_choices, width=24, state="readonly")
         cb_old.pack(side="left", fill="x", expand=True)
 
         r2 = ttk.Frame(body)
@@ -5550,7 +7773,7 @@ class MeishiBotGUI:
         ttk.Label(r2, text="全部替换为新卡：", width=16).pack(side="left")
         default_new = next((n for n in lib_names if n != old_raw_list[default_old_idx]), lib_names[0])
         var_new = tk.StringVar(value=default_new)
-        cb_new = ttk.Combobox(r2, textvariable=var_new, values=lib_names, width=24, state="readonly")
+        cb_new = ModernDropdown(r2, textvariable=var_new, values=lib_names, width=24, state="readonly")
         cb_new.pack(side="left", fill="x", expand=True)
 
         var_sync_repair = tk.BooleanVar(value=True)
@@ -6205,7 +8428,7 @@ class MeishiBotGUI:
         body.pack(fill="both", expand=True)
         ttk.Label(body, text=f"选择要复制到账号【{cur_name}】的源方案：", foreground=self._cur_theme()["tip_fg"]).pack(anchor="w", pady=4)
         var_src = tk.StringVar(value=choices[0][0])
-        cb = ttk.Combobox(body, textvariable=var_src, values=[c[0] for c in choices], width=42, state="readonly")
+        cb = ModernDropdown(body, textvariable=var_src, values=[c[0] for c in choices], width=42, state="readonly")
         cb.pack(fill="x", pady=4)
 
         f2 = ttk.Frame(body)
@@ -6562,9 +8785,9 @@ class MeishiBotGUI:
 
     def _detect_disconnect_popup(self, screen: Image.Image, cur_deck_name: str = "", allow_ocr: bool = True):
         """
-        双引擎掉线检测（覆盖【账号在其他地点登录】【与服务器断开连接】等一切掉线弹窗）：
+        双引擎掉线与断网页检测（覆盖游戏内【账号在其他地点登录】【与服务器断开连接】及浏览器【无法访问此网站 / 未连接到互联网】报错页）：
         1. 若录有 stage_disconnect.png，先用 ~5ms 模板秒检；
-        2. allow_ocr=True 时，对屏幕中央弹窗区域 (28%~72% x 24%~74%) 做 Windows 原生离线中文 OCR 关键词匹配。
+        2. allow_ocr=True 时，对屏幕中枢区域 (18%~82% x 18%~78%) 做 Windows 原生离线中文 OCR 关键词匹配（不区分大小写）。
         返回: (is_disconnected: bool, reason: str)
         """
         if screen is None:
@@ -6577,24 +8800,65 @@ class MeishiBotGUI:
                 return True, f"命中掉线模板(匹配度={sc_t:.2f})"
         if not allow_ocr:
             return False, ""
-        # 2) 屏幕中央区域离线中文 OCR（无需任何配置，天然识别“账号在其他地点登录”“与服务器断开连接”等提示）
+        # 2) 屏幕中枢区域离线中文 OCR（同时覆盖游戏居中弹窗与浏览器偏左断网报错页）
         w, h = screen.size
         if w < 400 or h < 300:
             return False, ""
-        crop = screen.crop((int(w * 0.28), int(h * 0.24), int(w * 0.72), int(h * 0.74)))
+        crop = screen.crop((int(w * 0.18), int(h * 0.18), int(w * 0.82), int(h * 0.78)))
         txt_raw = ocr_read_text_winrt(crop, timeout=5.0)
         if not txt_raw:
             return False, ""
-        clean_txt = re.sub(r"\s+", "", txt_raw)
+        clean_txt = re.sub(r"\s+", "", txt_raw).lower()
         for kw in DISCONNECT_KEYWORDS:
             if kw in clean_txt:
-                return True, f"屏幕中央检测到「{kw}」"
+                return True, f"屏幕检测到「{kw}」"
         return False, ""
+
+    def _wait_for_network_recovery(self, token=None, ctx=None, acc_name: str = "", check_interval: float = 3.5) -> bool:
+        """
+        断网等待守卫：若当前处于断网状态，持续每 3.5 秒探测一次游戏服务器连通性，
+        直到网络真正恢复稳定后再继续重启浏览器登录（支持中途随时按 F11 中断退出）。
+        返回 True 表示网络已通；False 表示用户主动停止了挂机。
+        """
+        login_url = (self.config.get("login_url") or DEFAULT_LOGIN_URL).strip()
+        if check_game_network_online(login_url, timeout=3.0):
+            return True
+
+        pfx = self._ctx_prefix(ctx)
+        t_start = time.time()
+        last_hb = t_start
+        self.log(f"{pfx}🌐 当前处于断网状态，暂停重开【{acc_name or '当前账号'}】，持续等待网络恢复（可随时按 F11 停止）...")
+        try:
+            self.root.after(0, lambda: self.lbl_bot_progress.config(text="执行进度：🌐 断网等待联网中..."))
+        except Exception:
+            pass
+
+        while self._is_active(token):
+            self._sleep_interruptible(check_interval, token)
+            if not self._is_active(token):
+                return False
+            if check_game_network_online(login_url, timeout=3.0):
+                # 稍微稳 2 秒再二次确认，避免路由器刚拨号瞬间 DNS 抖动
+                self._sleep_interruptible(2.0, token)
+                if not self._is_active(token):
+                    return False
+                if check_game_network_online(login_url, timeout=3.0):
+                    waited = int(round(time.time() - t_start))
+                    self.log(f"{pfx}✅ 检测到网络已恢复（断网等待 {waited} 秒），立即重启浏览器自动登录！")
+                    return True
+            now_t = time.time()
+            if now_t - last_hb >= 30.0:
+                last_hb = now_t
+                waited = int(round(now_t - t_start))
+                self.log(f"{pfx}⏳ 仍未恢复联网（已等待 {waited} 秒），网络恢复后将自动重开重登并续刷...")
+        return False
 
     def _exec_disconnect_reopen_and_relogin(self, acc: dict = None, old_hwnd: int = 0, token=None, ctx=None, reason: str = "") -> int:
         """
-        掉线自愈全流程（官方修复刷新后唯一最优解）：
-        关闭该账号网页窗口 → 重启独立 FFBrowser → 自动登录进服 → 关系统提示 → 若配有关卡计划则自动导航回关卡房间继续刷！
+        掉线与长时间断网自愈全流程（官方修复刷新后唯一最优解）：
+        关闭该账号网页窗口 → 若断网则持续等待至网络恢复 → 重启独立 FFBrowser →
+        校验页面非断网报错页 → 自动登录进服 → 二次校验登录成功（失败自动重试最多 3 轮）→
+        关系统提示 → 自动导航回关卡房间继续刷！
         返回新绑定的渲染层 HWND（失败返回 0）。
         """
         if acc is None:
@@ -6615,105 +8879,158 @@ class MeishiBotGUI:
             return old_hwnd
         self._account_last_reopen_ts[acc_id] = now_t
 
-        self.log(f"{pfx}🔌 检测到掉线（{reason or '连接断开'}）！正在关闭【{acc_name}】网页并重新打开自动登录...")
-        # 1. 仅关闭当前账号浏览器，绝不干扰其他多开号
-        self._close_account_browser(acc=acc, hwnd=old_hwnd)
-        if not self._is_active(token):
-            return 0
-        self._sleep_interruptible(1.2, token)
-        if not self._is_active(token):
-            return 0
-
-        # 2. 重新启动该账号独立 FFBrowser
-        ok_launch, res_launch = self._launch_account_browser_process(acc, auto_switch_ui=False)
-        if not ok_launch:
-            self.log(f"{pfx}⚠ 掉线重启浏览器失败：{res_launch}")
-            return 0
-
-        # 3. 等待新浏览器渲染层 HWND 出现并确保最大化
-        new_hwnd = 0
-        wait_dl = time.time() + 25.0
-        while self._is_active(token) and time.time() < wait_dl:
-            cand_h = self._find_hwnd_for_account(acc)
-            if cand_h and user32.IsWindow(cand_h):
-                new_hwnd = cand_h
-                root_h = user32.GetAncestor(new_hwnd, 2) or new_hwnd
-                user32.ShowWindow(root_h, SW_MAXIMIZE)
-                break
-            self._sleep_interruptible(0.5, token)
-        if not new_hwnd or not self._is_active(token):
-            self.log(f"{pfx}⚠ 重启浏览器后未检测到渲染窗口，请检查网络或浏览器路径。")
-            return 0
-
-        # 绑定新 HWND 到 ctx 与运行表
-        if ctx is not None:
-            ctx["hwnd"] = new_hwnd
-            with self._runs_lock:
-                rinfo = self._active_runs.get(ctx.get("run_key", ""))
-                if rinfo and (token is None or rinfo.get("token") == token):
-                    rinfo["hwnd"] = new_hwnd
-        if acc_id == self.config.get("active_account_id", ""):
-            self.hwnd = new_hwnd
-        self.log(f"{pfx}🌐 已重启【{acc_name}】浏览器 (HWND:{new_hwnd})，等待页面加载后自动登录...")
-        self._sleep_interruptible(5.5, token)
-        if not self._is_active(token):
-            return new_hwnd
-
-        # 4. 自动填入账密登录 + 执行进服点击
-        new_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
-        self._exec_auto_login(acc=acc, token=token, target_hwnd=new_hwnd)
-        if not self._is_active(token):
-            return new_hwnd
-
-        # 5. 等待进游戏主界面并追踪登录后的新渲染层 HWND
-        self._sleep_interruptible(6.5, token)
-        if not self._is_active(token):
-            return new_hwnd
-        final_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
-        if ctx is not None:
-            ctx["hwnd"] = final_hwnd
-            with self._runs_lock:
-                rinfo = self._active_runs.get(ctx.get("run_key", ""))
-                if rinfo and (token is None or rinfo.get("token") == token):
-                    rinfo["hwnd"] = final_hwnd
-        if acc_id == self.config.get("active_account_id", ""):
-            self.hwnd = final_hwnd
-
-        # 6. 自动关掉进游戏后弹出的【系统提示 / 防沉迷】确定弹窗
+        self.log(f"{pfx}🔌 检测到掉线（{reason or '连接断开'}）！正在关闭【{acc_name}】网页并准备自动重登...")
+        cur_hwnd = old_hwnd
+        final_hwnd = 0
+        max_attempts = 3
         cap = self._ctx_cap(ctx)
-        scr_home = cap.capture_full(final_hwnd)
-        if scr_home is not None:
-            sw, sh = scr_home.size
-            mid_txt = re.sub(r"\s+", "", ocr_read_text_winrt(scr_home.crop((int(sw * 0.34), int(sh * 0.25), int(sw * 0.66), int(sh * 0.65))), timeout=4.0))
-            if any(k in mid_txt for k in ("系统提示", "抵制不良", "合理安排时间", "健康生活")):
-                bg_click(final_hwnd, int(round(1182 * sw / 2560.0)), int(round(740 * sh / 1366.0)))
-                self.log(f"{pfx}✅ 已自动关闭进游戏【系统提示】弹窗！")
-                self._sleep_interruptible(1.2, token)
+        tpl_login = os.path.join(TEMPLATE_DIR, "stage_login.png")
 
-        # 7. 若配置了当前关卡计划或预设关卡，掉线重登后直接自动找关进房无缝续刷！
-        if self._is_active(token):
-            p_owner, _ = self._get_plan_owner_for_ctx(ctx)
-            _, p_item, tgt_stage, _, _ = self._get_active_plan_entry(p_owner)
-            if tgt_stage is None and p_owner and not p_owner.get("stage_plan_enabled", False):
-                tgt_stage = self._get_stage_by_id(p_owner.get("selected_stage_id", ""))
-            if tgt_stage is None and ctx and ctx.get("is_team") and ctx.get("role") == "member":
-                with self._team_lock:
-                    tgt_stage = getattr(self, "_team_stage_target", None)
-                    p_item = getattr(self, "_team_stage_plan_item", None)
-            if tgt_stage is not None:
-                role = ctx.get("role", "solo") if ctx else "solo"
-                self._apply_stage_deck_for_ctx(ctx, tgt_stage, p_item)
-                self.log(f"{pfx}🧭 掉线重登成功！正在自动返回关卡【[{tgt_stage.get('category', '')}] {tgt_stage.get('name', '')}】继续刷关...")
-                self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx)
-                if ctx and ctx.get("is_team") and role == "host":
-                    rn_now = self._read_room_number_from_screen(ctx=ctx)
+        for attempt in range(1, max_attempts + 1):
+            if not self._is_active(token):
+                return 0
+            # 1. 仅关闭当前账号浏览器，绝不干扰其他多开号
+            self._close_account_browser(acc=acc, hwnd=cur_hwnd)
+            if not self._is_active(token):
+                return 0
+            self._sleep_interruptible(1.2, token)
+            if not self._is_active(token):
+                return 0
+
+            # 1.5 关键：断网守卫——若此时仍未恢复联网，耐心等到真正通网后再启动浏览器！
+            if not self._wait_for_network_recovery(token=token, ctx=ctx, acc_name=acc_name):
+                return 0
+
+            # 2. 重新启动该账号独立 FFBrowser
+            ok_launch, res_launch = self._launch_account_browser_process(acc, auto_switch_ui=False)
+            if not ok_launch:
+                self.log(f"{pfx}⚠ 掉线重启浏览器失败（第 {attempt}/{max_attempts} 次）：{res_launch}")
+                self._sleep_interruptible(3.0, token)
+                continue
+
+            # 3. 等待新浏览器渲染层 HWND 出现并确保最大化
+            new_hwnd = 0
+            wait_dl = time.time() + 25.0
+            while self._is_active(token) and time.time() < wait_dl:
+                cand_h = self._find_hwnd_for_account(acc)
+                if cand_h and user32.IsWindow(cand_h):
+                    new_hwnd = cand_h
+                    root_h = user32.GetAncestor(new_hwnd, 2) or new_hwnd
+                    user32.ShowWindow(root_h, SW_MAXIMIZE)
+                    break
+                self._sleep_interruptible(0.5, token)
+            if not new_hwnd or not self._is_active(token):
+                self.log(f"{pfx}⚠ 重启浏览器后未检测到渲染窗口（第 {attempt}/{max_attempts} 次），准备重试...")
+                self._sleep_interruptible(2.5, token)
+                continue
+
+            cur_hwnd = new_hwnd
+            if ctx is not None:
+                ctx["hwnd"] = new_hwnd
+                with self._runs_lock:
+                    rinfo = self._active_runs.get(ctx.get("run_key", ""))
+                    if rinfo and (token is None or rinfo.get("token") == token):
+                        rinfo["hwnd"] = new_hwnd
+            if acc_id == self.config.get("active_account_id", ""):
+                self.hwnd = new_hwnd
+
+            self.log(f"{pfx}🌐 已重启【{acc_name}】浏览器 (HWND:{new_hwnd}，第 {attempt}/{max_attempts} 次)，等待页面加载...")
+            self._sleep_interruptible(5.5, token)
+            if not self._is_active(token):
+                return new_hwnd
+
+            # 3.5 登录前检查：若刚打开的网页仍是断网报错页（如加载中途再次闪断），立刻重试而不盲点！
+            new_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
+            scr_pre = cap.capture_full(new_hwnd)
+            if scr_pre is not None:
+                pre_disc, pre_reason = self._detect_disconnect_popup(scr_pre, allow_ocr=True)
+                if pre_disc:
+                    self.log(f"{pfx}⚠ 重开页面仍异常（{pre_reason}），第 {attempt}/{max_attempts} 次重登重试...")
+                    cur_hwnd = new_hwnd
+                    continue
+
+            # 4. 自动填入账密登录 + 执行进服点击
+            self._exec_auto_login(acc=acc, token=token, target_hwnd=new_hwnd)
+            if not self._is_active(token):
+                return new_hwnd
+
+            # 5. 等待进游戏主界面并追踪登录后的新渲染层 HWND
+            self._sleep_interruptible(6.5, token)
+            if not self._is_active(token):
+                return new_hwnd
+            final_hwnd = self._find_hwnd_for_account(acc) or new_hwnd
+            cur_hwnd = final_hwnd
+            if ctx is not None:
+                ctx["hwnd"] = final_hwnd
+                with self._runs_lock:
+                    rinfo = self._active_runs.get(ctx.get("run_key", ""))
+                    if rinfo and (token is None or rinfo.get("token") == token):
+                        rinfo["hwnd"] = final_hwnd
+            if acc_id == self.config.get("active_account_id", ""):
+                self.hwnd = final_hwnd
+
+            # 5.5 登录后二次校验：若依然停留在掉线/报错页或登录界面，自动再试一次
+            scr_home = cap.capture_full(final_hwnd)
+            login_failed_reason = ""
+            if scr_home is not None:
+                post_disc, post_reason = self._detect_disconnect_popup(scr_home, allow_ocr=True)
+                if post_disc:
+                    login_failed_reason = f"登录后画面仍异常（{post_reason}）"
+                elif os.path.exists(tpl_login):
+                    still_login, _, _, ls = match_template_numpy(scr_home, tpl_login, 0.78)
+                    if still_login:
+                        login_failed_reason = f"仍停留在登录界面(匹配度={ls:.2f})"
+            if login_failed_reason:
+                if attempt < max_attempts:
+                    self.log(f"{pfx}⚠ {login_failed_reason}，准备第 {attempt + 1}/{max_attempts} 次重开重登...")
+                    continue
+                self.log(f"{pfx}⚠ 连续 {max_attempts} 次重登仍未进入游戏（{login_failed_reason}），稍后主循环将继续自动重试。")
+                # 缩短冷却，方便主循环在下次检测时继续自愈
+                self._account_last_reopen_ts[acc_id] = time.time() - 30.0
+                return final_hwnd
+
+            # 6. 自动关掉进游戏后弹出的【系统提示 / 防沉迷】确定弹窗
+            if scr_home is not None:
+                sw, sh = scr_home.size
+                mid_txt = re.sub(
+                    r"\s+",
+                    "",
+                    ocr_read_text_winrt(scr_home.crop((int(sw * 0.34), int(sh * 0.25), int(sw * 0.66), int(sh * 0.65))), timeout=4.0),
+                )
+                if any(k in mid_txt for k in ("系统提示", "抵制不良", "合理安排时间", "健康生活")):
+                    bg_click(final_hwnd, int(round(1182 * sw / 2560.0)), int(round(740 * sh / 1366.0)))
+                    self.log(f"{pfx}✅ 已自动关闭进游戏【系统提示】弹窗！")
+                    self._sleep_interruptible(1.2, token)
+
+            # 7. 若配置了当前关卡计划或预设关卡，掉线重登后直接自动找关进房无缝续刷！
+            self._account_last_reopen_ts[acc_id] = time.time()
+            if self._is_active(token):
+                p_owner, _ = self._get_plan_owner_for_ctx(ctx)
+                _, p_item, tgt_stage, _, _ = self._get_active_plan_entry(p_owner)
+                if tgt_stage is None and p_owner and not p_owner.get("stage_plan_enabled", False):
+                    tgt_stage = self._get_stage_by_id(p_owner.get("selected_stage_id", ""))
+                if tgt_stage is None and ctx and ctx.get("is_team") and ctx.get("role") == "member":
                     with self._team_lock:
-                        self._team_room_number = rn_now
-                        self._team_host_room_ready = True
-                    if rn_now:
-                        self.log(f"{pfx}👑 房主掉线重开房间已就位（房号: {rn_now}）！")
-            else:
-                self.log(f"{pfx}✅ 账号【{acc_name}】掉线重登已完成！（提示：在【4.关卡计划】选好关卡后，掉线重登还能自动进房续刷）")
+                        tgt_stage = getattr(self, "_team_stage_target", None)
+                        p_item = getattr(self, "_team_stage_plan_item", None)
+                if tgt_stage is not None:
+                    role = ctx.get("role", "solo") if ctx else "solo"
+                    self._apply_stage_deck_for_ctx(ctx, tgt_stage, p_item)
+                    self.log(f"{pfx}🧭 掉线重登成功！正在自动返回关卡【[{tgt_stage.get('category', '')}] {tgt_stage.get('name', '')}】继续刷关...")
+                    self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx)
+                    if ctx and ctx.get("is_team") and role == "host":
+                        rn_now = self._read_room_number_from_screen(ctx=ctx)
+                        with self._team_lock:
+                            self._team_room_number = rn_now
+                            self._team_host_room_ready = True
+                        if rn_now:
+                            self.log(f"{pfx}👑 房主掉线重开房间已就位（房号: {rn_now}）！")
+                else:
+                    self.log(f"{pfx}✅ 账号【{acc_name}】掉线重登已完成！（提示：在【3.刷关计划】选好关卡后，掉线重登还能自动进房续刷）")
+            return final_hwnd
+
+        # 全部尝试未成功时缩短冷却，允许主循环继续自愈重试
+        self._account_last_reopen_ts[acc_id] = time.time() - 30.0
         return final_hwnd
 
     def _manual_reopen_selected_account(self):
@@ -7155,12 +9472,16 @@ class MeishiBotGUI:
             if 0 <= prev_idx < len(items):
                 self.tree_stage_plan.selection_set(items[prev_idx])
             if hasattr(self, "sec_stage_plan"):
+                _, eta_short = self._compute_eta_summary() if hasattr(self, "_compute_eta_summary") else ("", "")
+                eta_sfx = f" · {eta_short}" if (enabled and eta_short) else ""
                 if enabled and active_cnt > 0:
-                    self.sec_stage_plan.set_summary(f"✅【{act_name}】完成 {done_cnt}/{active_cnt} 关")
+                    self.sec_stage_plan.set_summary(f"✅【{act_name}】完成 {done_cnt}/{active_cnt} 关{eta_sfx}")
                 elif active_cnt > 0:
                     self.sec_stage_plan.set_summary(f"【{act_name}】已配 {active_cnt} 关(未启用)")
                 else:
                     self.sec_stage_plan.set_summary(f"【{act_name}】为空（点下方➕加关卡）")
+        if hasattr(self, "_refresh_eta_ui"):
+            self._refresh_eta_ui()
 
     def _on_plan_name_select(self):
         owner = self._get_plan_owner()
@@ -7330,9 +9651,9 @@ class MeishiBotGUI:
         v_ocr = tk.StringVar(value=init_ocr)
 
         for row_i, (lbl, widget_fn) in enumerate([
-            ("所属分类(岛屿):", lambda p: ttk.Combobox(p, textvariable=v_cat, values=cats, width=22, state="readonly")),
+            ("所属分类(岛屿):", lambda p: ModernDropdown(p, textvariable=v_cat, values=cats, width=22, state="readonly")),
             ("关卡名称:", lambda p: ttk.Entry(p, textvariable=v_name, width=24)),
-            ("默认使用卡组:", lambda p: ttk.Combobox(p, textvariable=v_deck, values=deck_names, width=22, state="readonly")),
+            ("默认使用卡组:", lambda p: ModernDropdown(p, textvariable=v_deck, values=deck_names, width=22, state="readonly")),
             ("自动识字关键词(可选):", lambda p: ttk.Entry(p, textvariable=v_ocr, width=24)),
         ]):
             ttk.Label(body, text=lbl).grid(row=row_i, column=0, sticky="e", padx=4, pady=5)
@@ -7468,11 +9789,11 @@ class MeishiBotGUI:
         v_tgt = tk.StringVar(value=str(int(init_item.get("target", 10) if init_item else 10)))
 
         ttk.Label(body, text="按分类筛选:").grid(row=0, column=0, sticky="e", padx=4, pady=4)
-        cb_cat = ttk.Combobox(body, textvariable=v_cat, values=cats, width=22, state="readonly")
+        cb_cat = ModernDropdown(body, textvariable=v_cat, values=cats, width=22, state="readonly")
         cb_cat.grid(row=0, column=1, sticky="w", padx=4, pady=4)
 
         ttk.Label(body, text="选择关卡:").grid(row=1, column=0, sticky="e", padx=4, pady=4)
-        cb_st = ttk.Combobox(body, textvariable=v_stage, width=22, state="readonly")
+        cb_st = ModernDropdown(body, textvariable=v_stage, width=22, state="readonly")
         cb_st.grid(row=1, column=1, sticky="w", padx=4, pady=4)
 
         stage_label_map = {}
@@ -7510,10 +9831,10 @@ class MeishiBotGUI:
         _fill_stages()
 
         ttk.Label(body, text="使用卡组(单刷/房主):").grid(row=2, column=0, sticky="e", padx=4, pady=4)
-        ttk.Combobox(body, textvariable=v_deck, values=deck_names, width=22, state="readonly").grid(row=2, column=1, sticky="w", padx=4, pady=4)
+        ModernDropdown(body, textvariable=v_deck, values=deck_names, width=22, state="readonly").grid(row=2, column=1, sticky="w", padx=4, pady=4)
 
         ttk.Label(body, text="组队队员卡组(可选):").grid(row=3, column=0, sticky="e", padx=4, pady=4)
-        ttk.Combobox(body, textvariable=v_mdeck, values=all_member_decks, width=22, state="readonly").grid(row=3, column=1, sticky="w", padx=4, pady=4)
+        ModernDropdown(body, textvariable=v_mdeck, values=all_member_decks, width=22, state="readonly").grid(row=3, column=1, sticky="w", padx=4, pady=4)
 
         ttk.Label(body, text="预设刷关次数(0无限):").grid(row=4, column=0, sticky="e", padx=4, pady=4)
         spn = ttk.Spinbox(body, from_=0, to=9999, textvariable=v_tgt, width=10)
@@ -9238,6 +11559,179 @@ class MeishiBotGUI:
                 self.root.after(0, lambda d=chosen: (self.var_active_deck.set(d), self._refresh_deck_ui()))
             self.log(f"{self._ctx_prefix(ctx)}🃏 已为新关卡自动切换卡组方案：【{chosen}】")
 
+    @staticmethod
+    def _format_eta_duration(seconds: float) -> str:
+        sec = max(0, int(round(seconds)))
+        if sec < 60:
+            return f"{sec}秒"
+        m, s = divmod(sec, 60)
+        if m < 60:
+            return f"{m}分{s:02d}秒" if s else f"{m}分"
+        h, m = divmod(m, 60)
+        return f"{h}小时{m:02d}分" if m else f"{h}小时"
+
+    def _estimate_round_sec(self, stage_id: str = "", deck_name: str = ""):
+        avg_map = self.config.get("stage_avg_sec") or {}
+        if not isinstance(avg_map, dict):
+            return None
+        for k in (
+            f"stage:{stage_id}" if stage_id else "",
+            f"deck:{deck_name}" if deck_name else "",
+            "_global",
+        ):
+            if k and k in avg_map:
+                try:
+                    v = float(avg_map[k])
+                    if 15.0 <= v <= 1800.0:
+                        return v
+                except Exception:
+                    pass
+        return None
+
+    def _record_round_duration(self, dur_sec: float, stage_id: str = "", deck_name: str = ""):
+        """记录单局实际耗时（平滑 EMA，自动过滤异常极短/长时间暂停），持久化保存用于实时 ETA 推算"""
+        if not (15.0 <= dur_sec <= 1800.0):
+            return
+        avg_map = self.config.setdefault("stage_avg_sec", {})
+        if not isinstance(avg_map, dict):
+            avg_map = {}
+            self.config["stage_avg_sec"] = avg_map
+        for k in (
+            f"stage:{stage_id}" if stage_id else "",
+            f"deck:{deck_name}" if deck_name else "",
+            "_global",
+        ):
+            if not k:
+                continue
+            prev = avg_map.get(k)
+            try:
+                prev_f = float(prev) if prev is not None else 0.0
+            except Exception:
+                prev_f = 0.0
+            if 15.0 <= prev_f <= 1800.0:
+                avg_map[k] = round(prev_f * 0.65 + dur_sec * 0.35, 1)
+            else:
+                avg_map[k] = round(dur_sec, 1)
+
+    def _compute_eta_summary(self):
+        """实时计算当前账号刷关计划或目标次数的预估剩余时间，返回 (完整展示文案, 底部精简文案)"""
+        cur_k, cur_acc, _ = self._get_current_run_key()
+        cur_owner = self._get_plan_owner(cur_acc) if cur_acc else self._get_plan_owner()
+        cur_deck_name = self.var_active_deck.get() if hasattr(self, "var_active_deck") else ""
+        with self._runs_lock:
+            is_cur_running = cur_k in self._active_runs
+        round_start_ts = self._account_round_start_ts.get(cur_k, 0.0) if is_cur_running else 0.0
+        elapsed_cur = max(0.0, time.time() - round_start_ts) if (is_cur_running and round_start_ts > 0) else 0.0
+
+        # 模式 A：已启用刷关计划队列
+        if cur_owner and cur_owner.get("stage_plan_enabled", False):
+            plan = cur_owner.get("stage_plan") or []
+            en_items = [it for it in plan if bool(it.get("enabled", True))]
+            if en_items:
+                rem_rounds = 0
+                rem_stages = 0
+                rem_sec = 0.0
+                has_infinite = False
+                missing_est = False
+                first_est = None
+                for it in en_items:
+                    tgt = max(0, int(it.get("target", 0) or 0))
+                    done = max(0, int(it.get("done", 0) or 0))
+                    if tgt == 0:
+                        has_infinite = True
+                        continue
+                    r_i = max(0, tgt - done)
+                    if r_i <= 0:
+                        continue
+                    rem_rounds += r_i
+                    rem_stages += 1
+                    est_i = self._estimate_round_sec(it.get("stage_id", ""), it.get("deck", "") or cur_deck_name)
+                    if est_i is None:
+                        missing_est = True
+                    else:
+                        if first_est is None:
+                            first_est = est_i
+                        rem_sec += r_i * est_i
+                if has_infinite:
+                    g_est = self._estimate_round_sec("", cur_deck_name)
+                    if g_est:
+                        return (
+                            f"⏱ 刷关计划含无限局 · 均局约 {self._format_eta_duration(g_est)}",
+                            f"⏱均局{self._format_eta_duration(g_est)}",
+                        )
+                    return ("⏱ 刷关计划含无限局 · 首局完成后统计单局均耗", "")
+                if rem_rounds == 0:
+                    return ("⏱ 当前刷关计划已全部完成 ✅", "⏱计划已完成")
+                if missing_est:
+                    return (
+                        f"⏱ 计划剩余 {rem_rounds} 局（首局完成后自动实时推算剩余耗时）",
+                        f"⏱剩{rem_rounds}局(统计中)",
+                    )
+                # 扣减当前正在进行局的已过耗时（最多扣到 90%，避免倒计时归零卡住）
+                if is_cur_running and first_est:
+                    rem_sec = max(0.0, rem_sec - min(elapsed_cur, first_est * 0.90))
+                # 不同关卡之间的自动退房换关耗时估算（约 12 秒/次）
+                rem_sec += max(0, rem_stages - 1) * 12.0
+                eta_clk = time.strftime("%H:%M", time.localtime(time.time() + rem_sec))
+                dur_s = self._format_eta_duration(rem_sec)
+                return (
+                    f"⏱ 计划剩余 {rem_rounds} 局 · 预计约 {dur_s}（预计 {eta_clk} 刷完）",
+                    f"⏱剩约{dur_s}({eta_clk}完)",
+                )
+
+        # 模式 B：直接刷关目标次数模式
+        tgt = self._get_target_clears_for_key(cur_k, acc=cur_acc)
+        sel_sid = cur_owner.get("selected_stage_id", "") if cur_owner else ""
+        est = self._estimate_round_sec(sel_sid, cur_deck_name)
+        with self._team_lock:
+            done_cnt = int(self._account_clear_counts.get(cur_k, 0) or 0)
+        if tgt > 0:
+            rem = max(0, tgt - done_cnt)
+            if rem == 0:
+                return ("⏱ 预设刷关目标已达成 ✅", "⏱目标已达成")
+            if est is None:
+                return (
+                    f"⏱ 剩余 {rem} 局（首局完成后自动实时推算剩余耗时）",
+                    f"⏱剩{rem}局(统计中)",
+                )
+            rem_sec = max(0.0, rem * est - (min(elapsed_cur, est * 0.90) if is_cur_running else 0.0))
+            eta_clk = time.strftime("%H:%M", time.localtime(time.time() + rem_sec))
+            dur_s = self._format_eta_duration(rem_sec)
+            return (
+                f"⏱ 剩余 {rem} 局 · 预计约 {dur_s}（预计 {eta_clk} 刷完 · 均局 {self._format_eta_duration(est)}）",
+                f"⏱剩约{dur_s}({eta_clk}完)",
+            )
+
+        # 模式 C：无限刷关模式
+        if est is not None:
+            return (
+                f"⏱ 当前为无限刷模式 · 历史均局约 {self._format_eta_duration(est)}（设目标次数即可推算刷完时间）",
+                f"⏱均局{self._format_eta_duration(est)}" if is_cur_running else "",
+            )
+        return ("⏱ 预计时间：设置目标次数或刷关计划后，首局起实时推算剩余耗时", "")
+
+    def _refresh_eta_ui(self):
+        full_txt, short_txt = self._compute_eta_summary()
+        if self._widget_alive(getattr(self, "lbl_eta_summary", None)):
+            self.lbl_eta_summary.configure(text=full_txt)
+        if self._widget_alive(getattr(self, "lbl_eta_mini", None)):
+            self.lbl_eta_mini.configure(text=f"|  {short_txt}" if short_txt else "")
+
+    def _start_eta_ticker(self):
+        def _tick():
+            if not self._alive or not self._widget_alive(self.root):
+                return
+            try:
+                with self._runs_lock:
+                    has_run = bool(self._active_runs)
+                if has_run:
+                    self._refresh_eta_ui()
+            except Exception:
+                pass
+            self._eta_tick_job = self.root.after(1500, _tick)
+
+        self._eta_tick_job = self.root.after(1500, _tick)
+
     def _refresh_clear_count_ui(self):
         """按账号分别展示刷关次数与目标进度（启用关卡计划队列时附带当前关卡名与队列进度）"""
         if not hasattr(self, "lbl_clear_count"):
@@ -9251,6 +11745,7 @@ class MeishiBotGUI:
             t_cnt = int(p_item.get("target", 0) or 0)
             frac = f"{d_cnt}/{t_cnt}" if t_cnt > 0 else f"{d_cnt}"
             self.lbl_clear_count.config(text=f"🏆 {st_nm}: {frac} [{p_rank}/{p_tot}]")
+            self._refresh_eta_ui()
             return
         with self._team_lock:
             items = [
@@ -9276,6 +11771,7 @@ class MeishiBotGUI:
                 parts.append(f"{nm}:{frac}")
             txt = "🏆 " + " | ".join(parts)
         self.lbl_clear_count.config(text=txt)
+        self._refresh_eta_ui()
 
     def _reset_clear_count(self):
         cur_key, _, cur_name = self._get_current_run_key()
@@ -9326,12 +11822,29 @@ class MeishiBotGUI:
             # 按账号独立 15 秒防抖：防止同一号结算动画重复计次，同时不同号同时结算互不影响！
             if now - self._account_last_clear_ts.get(key, 0.0) < 15.0:
                 return False
+            round_start_t = self._account_round_start_ts.get(key, 0.0)
+            round_dur = (now - round_start_t) if round_start_t > 0 else 0.0
+            self._account_round_start_ts[key] = now
             self._account_last_clear_ts[key] = now
             self._last_clear_ts = now
             cnt = self._account_clear_counts.get(key, 0) + 1
             self._account_clear_counts[key] = cnt
             self._account_clear_names[key] = acc_name or key
             self.clear_count = sum(self._account_clear_counts.values())
+
+        # 记录本局真实耗时（按关卡 + 卡组 + 全局三级平滑记录，供实时 ETA 推算）
+        _eta_deck = (ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get())
+        _eta_owner, _ = self._get_plan_owner_for_ctx(ctx)
+        _eta_sid = ""
+        if _eta_owner:
+            if _eta_owner.get("stage_plan_enabled", False):
+                _, _eta_pi, _, _, _ = self._get_active_plan_entry(_eta_owner)
+                if _eta_pi:
+                    _eta_sid = _eta_pi.get("stage_id", "")
+            if not _eta_sid:
+                _eta_sid = _eta_owner.get("selected_stage_id", "")
+        if 15.0 <= round_dur <= 1800.0:
+            self._record_round_duration(round_dur, stage_id=_eta_sid, deck_name=_eta_deck)
         tgt = self._get_target_clears_for_key(key, acc=acc_obj)
         is_team_host = bool(ctx and ctx.get("is_team") and ctx.get("role") == "host")
         is_team_member = bool(ctx and ctx.get("is_team") and ctx.get("role") == "member")
@@ -9459,7 +11972,7 @@ class MeishiBotGUI:
                 s_bg = th["start_bg"]
             self.btn_start.configure(
                 text=s_txt, bg=s_bg, fg="#ffffff", activebackground=s_bg,
-                activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
+                activeforeground="#ffffff", parent_bg=th["card"], relief="flat", bd=0, cursor="hand2",
             )
         if hasattr(self, "btn_team_start"):
             if total > 0:
@@ -9470,7 +11983,7 @@ class MeishiBotGUI:
                 tm_bg = th["accent"]
             self.btn_team_start.configure(
                 text=tm_txt, bg=tm_bg, fg="#ffffff", activebackground=tm_bg,
-                activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
+                activeforeground="#ffffff", parent_bg=th["card"], relief="flat", bd=0, cursor="hand2",
             )
         if refresh_tree:
             self._reload_accounts_tree()
@@ -9804,6 +12317,9 @@ class MeishiBotGUI:
         role = ctx.get("role", "solo") if ctx else "solo"
         acc_id = ctx.get("acc_id", "") if ctx else ""
         acc_name = ctx.get("acc_name", "") if ctx else ""
+        run_key_eta = (ctx.get("acc_id") or ctx.get("run_key") or "default") if ctx else "default"
+        with self._team_lock:
+            self._account_round_start_ts[run_key_eta] = time.time()
         pfx = self._ctx_prefix(ctx)
 
         place_idx = 0
@@ -10702,7 +13218,7 @@ class MeishiBotGUI:
             return False, f"下载的新版脚本完整性或语法校验未通过，已中止更新：\n{e}"
 
         script_path = os.path.abspath(__file__)
-        app_dir = os.path.dirname(script_path)
+        app_dir = BASE_DIR
         ts = time.strftime("%Y%m%d_%H%M%S")
         try:
             os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -10711,18 +13227,35 @@ class MeishiBotGUI:
         except Exception:
             pass
 
-        tmp_py = script_path + ".new"
-        try:
-            with open(tmp_py, "wb") as f:
-                f.write(raw_py)
-            os.replace(tmp_py, script_path)
-        except Exception as e:
+        # 独立 exe 模式支持优先覆盖程序目录 meishi_bot.py，无写权限时自动落盘到 %LOCALAPPDATA%\MeishiBotData\app\meishi_bot.py
+        wrote_ok = False
+        last_err = None
+        candidates = [script_path]
+        if getattr(sys, "frozen", False):
+            hot_dir = os.path.join(DATA_DIR, "app")
+            hot_py = os.path.join(hot_dir, "meishi_bot.py")
+            if os.path.abspath(hot_py) != os.path.abspath(script_path):
+                candidates.append(hot_py)
+
+        for dst_py in candidates:
+            tmp_py = dst_py + ".new"
             try:
-                if os.path.exists(tmp_py):
-                    os.remove(tmp_py)
-            except Exception:
-                pass
-            return False, f"写入新版主程序失败（请确认程序目录有写权限）：\n{e}"
+                os.makedirs(os.path.dirname(dst_py), exist_ok=True)
+                with open(tmp_py, "wb") as f:
+                    f.write(raw_py)
+                os.replace(tmp_py, dst_py)
+                wrote_ok = True
+                if not getattr(sys, "frozen", False):
+                    break
+            except Exception as e:
+                last_err = e
+                try:
+                    if os.path.exists(tmp_py):
+                        os.remove(tmp_py)
+                except Exception:
+                    pass
+        if not wrote_ok:
+            return False, f"写入新版主程序失败（请确认程序目录有写权限）：\n{last_err}"
 
         # 若本目录为标准分享版（存在使用说明.txt），顺带同步更新说明文档（不覆盖作者本地手写文档）
         has_guide = os.path.isfile(os.path.join(app_dir, "使用说明.txt"))
@@ -10747,9 +13280,9 @@ class MeishiBotGUI:
         return True, f"已成功更新至 v{remote_ver}（来源：{src_used}）"
 
     def _restart_app_after_update(self):
-        """释放单实例互斥锁、清理窗口并拉起刚更新的新版脚本"""
+        """释放单实例互斥锁、清理窗口并拉起刚更新的新版程序（兼容脚本与独立 exe）"""
         script_path = os.path.abspath(__file__)
-        app_dir = os.path.dirname(script_path)
+        app_dir = BASE_DIR
         self._alive = False
         self._stop_all_bots(silent=True)
         self._restore_stealth_on_exit()
@@ -10757,10 +13290,13 @@ class MeishiBotGUI:
         CAPTURER.close()
         _release_single_instance_mutex()
         try:
-            subprocess.Popen([sys.executable, script_path], cwd=app_dir)
+            if getattr(sys, "frozen", False):
+                subprocess.Popen([sys.executable], cwd=app_dir)
+            else:
+                subprocess.Popen([sys.executable, script_path], cwd=app_dir)
         except Exception as e:
             try:
-                messagebox.showinfo("更新完成", f"已更新完成，但自动重启失败：{e}\n请手动重新双击启动脚本即可！")
+                messagebox.showinfo("更新完成", f"已更新完成，但自动重启失败：{e}\n请手动重新双击启动程序即可！")
             except Exception:
                 pass
         try:
@@ -10874,6 +13410,11 @@ def _acquire_single_instance_or_activate(show_popup: bool = True) -> bool:
 if __name__ == "__main__":
     if not _acquire_single_instance_or_activate(show_popup=True):
         sys.exit(0)
+    try:
+        # 独立应用 AppUserModelID，确保 Windows 任务栏显示专属星轨图标而不是默认 Python 图标
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MeishiBot.FlashSimulator.3")
+    except Exception:
+        pass
     root = tk.Tk()
     app = MeishiBotGUI(root)
     root.mainloop()
