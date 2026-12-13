@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 3.1.3 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.1.9 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -35,7 +35,7 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.1.9"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -2368,10 +2368,15 @@ def _make_blank_deck() -> dict:
     }
 
 
-def _make_preset_stage(sid: str, cat: str, name: str, sx: int, sy: int, default_deck: str = "", pre_clicks=None) -> dict:
-    """构造带实测坐标（2560x1366）的单刷/房主建房与组队队员入房路线的内置关卡条目"""
-    prefix = list(pre_clicks or [])
-    stage_click = {"type": "click", "name": f"打开关卡【{name}】", "x": sx, "y": sy, "delay": 1.6}
+BUILTIN_STAGE_REF_VP = [328, 0, 2232, 1192]  # 内置 83 关实测基准游戏画框 (2560x1366 FFBrowser 16:10 主画布)
+BUILTIN_STAGE_REF_WIN = [2560, 1366]
+
+
+def _make_preset_stage(sid: str, cat: str, name: str, sx: int, sy: int, default_deck: str = "", pre_clicks=None, click_delay: float = 1.6) -> dict:
+    """构造带实测基准画框（自动全分辨率等比换算）的单刷/房主建房与组队队员入房路线的内置关卡条目"""
+    ref_vp = list(BUILTIN_STAGE_REF_VP)
+    prefix = [dict(st, ref_vp=list(st.get("ref_vp") or ref_vp)) for st in (pre_clicks or [])]
+    stage_click = {"type": "click", "name": f"打开关卡【{name}】", "x": sx, "y": sy, "delay": float(click_delay), "ref_vp": list(ref_vp)}
     return {
         "id": sid,
         "category": cat,
@@ -2380,15 +2385,15 @@ def _make_preset_stage(sid: str, cat: str, name: str, sx: int, sy: int, default_
         "ocr_keyword": name,
         "enter_steps": prefix + [
             stage_click,
-            {"type": "click", "name": "创建房间", "x": 1500, "y": 992, "delay": 2.2},
+            {"type": "click", "name": "创建房间", "x": 1500, "y": 992, "delay": 2.2, "ref_vp": list(ref_vp)},
         ],
         "team_host_steps": prefix + [
-            stage_click,
-            {"type": "click", "name": "房主创建房间", "x": 1500, "y": 992, "delay": 2.2},
+            dict(stage_click),
+            {"type": "click", "name": "房主创建房间", "x": 1500, "y": 992, "delay": 2.2, "ref_vp": list(ref_vp)},
         ],
         "team_member_steps": prefix + [
-            stage_click,
-            {"type": "team_join_room", "name": "精准进房号/快速加入", "x": 1500, "y": 745, "delay": 2.2},
+            dict(stage_click),
+            {"type": "team_join_room", "name": "精准进房号/快速加入", "x": 1500, "y": 745, "delay": 2.2, "ref_vp": list(ref_vp)},
         ],
         "exit_steps": [],
     }
@@ -2446,6 +2451,12 @@ def _default_stage_catalog() -> dict:
                 {"type": "click", "name": "打开世界地图", "x": 2050, "y": 115, "delay": 1.3},
                 {"type": "click", "name": "返回美味镇", "x": 1325, "y": 430, "delay": 2.0},
                 {"type": "click", "name": "点击出海探险", "x": 1750, "y": 900, "delay": 2.2},
+            ],
+        },
+        "美食悬赏": {
+            "enter_steps": [
+                {"type": "click", "name": "打开活动入口(马年活动/悬赏)", "x": 1037, "y": 167, "delay": 1.8},
+                {"type": "click", "name": "切至【美食悬赏】页签", "x": 2065, "y": 309, "delay": 0.7, "no_trans_wait": True},
             ],
         },
         "活动副本": {
@@ -2543,33 +2554,60 @@ def _default_stage_catalog() -> dict:
         ("ly_suzhai_n", "龙渊秘境", "素斋宫(夜)", 1750, 425, ""),
     ]
 
-    stages = [_make_preset_stage(*row) for row in raw_stages]
+    bounty_stages = [
+        # --- 美食悬赏 (4 关：点击挑战自动传送至对应岛屿房间列表 -> 创建房间，支持单刷与组队联刷) ---
+        ("xs_meiwei", "美食悬赏", "美味悬赏(Lv.8)", 759, 825, ""),
+        ("xs_huoshan", "美食悬赏", "火山悬赏(Lv.23)", 1115, 825, ""),
+        ("xs_fukong", "美食悬赏", "浮空悬赏(Lv.42)", 1447, 825, ""),
+        ("xs_xingji", "美食悬赏", "星际悬赏(Lv.61)", 1778, 825, ""),
+    ]
+
+    # 为所有内置分类步骤与退房步骤统一标注基准画框，以便 1080p / 2K / 4K / 任意缩放自动等比换算！
+    for _cdata in categories.values():
+        for _st in _cdata.get("enter_steps") or []:
+            if "x" in _st and "y" in _st and "ref_vp" not in _st:
+                _st["ref_vp"] = list(BUILTIN_STAGE_REF_VP)
+
+    stages = [_make_preset_stage(*row) for row in raw_stages] + [
+        _make_preset_stage(*row, click_delay=2.6) for row in bounty_stages
+    ]
     return {
         "exit_room_steps": [
-            {"type": "click", "name": "退出房间(后退)", "x": 2164, "y": 1135, "delay": 2.0},
+            {"type": "click", "name": "退出房间(后退)", "x": 2164, "y": 1135, "delay": 2.0, "ref_vp": list(BUILTIN_STAGE_REF_VP)},
         ],
         "team_join_steps": [],
         "categories": categories,
         "stages": stages,
+        "_builtin_ver": 3,
     }
 
 
 DISCONNECT_KEYWORDS = (
     # 游戏内掉线 / 顶号 / 服务器断开弹窗
+    "另一地点登录",
+    "在另一地点",
     "其他地点登录",
     "其他地方登录",
     "异地登录",
     "在别处登录",
+    "保护好您的密码",
+    "请保护好您",
     "已被迫下线",
     "被迫下线",
     "强制下线",
     "挤下线",
+    "与服务器断开连接",
     "与服务器断开",
     "服务器断开",
+    "服务器已断开",
     "断开连接",
+    "断开了连接",
     "连接断开",
     "连接已断开",
+    "失去连接",
     "网络断开",
+    "请刷新页面",
+    "请刷新游戏",
     "网络异常",
     "连接超时",
     "登录超时",
@@ -4090,6 +4128,10 @@ class MeishiBotGUI:
 
         # 实时画面与画布状态
         self.current_pil_img = None
+        self._preview_frozen = False
+        self._frozen_pil_img = None
+        self._frozen_anchor_xy = {}
+        self._learning_corridor = False
         self.orig_w = 0
         self.orig_h = 0
         self.canvas_w = 640
@@ -5042,6 +5084,10 @@ class MeishiBotGUI:
         ttk.Button(
             canvas_bar, text="🖱恢复测点", command=lambda: self._switch_pick_mode("test_click")
         ).pack(side="left", padx=4)
+        self.btn_freeze_preview = ttk.Button(
+            canvas_bar, text="⏸定格画面", command=self._toggle_preview_freeze
+        )
+        self.btn_freeze_preview.pack(side="left", padx=2)
         self.lbl_cur_card_hint = ttk.Label(
             canvas_bar, text="画笔:未选", foreground="#555555", font=("Microsoft YaHei", 9)
         )
@@ -5270,7 +5316,7 @@ class MeishiBotGUI:
         # 内嵌移动板块折叠子区
         self.sec_moving_tiles = self._make_section(
             self.sec_hero.body,
-            "🛸 移动板块追踪（浮空岛 / 星际专用）",
+            "🛸 移动板块追踪（浮空岛 / 悬赏 / 星际通用）",
             expanded=False,
             summary="未启用",
             pady=(3, 0),
@@ -5288,8 +5334,10 @@ class MeishiBotGUI:
         mrow2 = ttk.Frame(self.sec_moving_tiles.body)
         mrow2.pack(fill="x", pady=1)
         ttk.Button(mrow2, text="➕框锚点", command=lambda: self._switch_pick_mode("add_moving_anchor")).pack(side="left", padx=1)
-        ttk.Button(mrow2, text="📐框轨道", command=lambda: self._switch_pick_mode("set_anchor_corridor")).pack(side="left", padx=1)
-        ttk.Button(mrow2, text="🗑删板块", command=self._delete_selected_anchor).pack(side="left", padx=1)
+        self.btn_auto_corridor = ttk.Button(mrow2, text="📡自动学轨道", command=self._auto_learn_selected_anchor_corridor)
+        self.btn_auto_corridor.pack(side="left", padx=1)
+        ttk.Button(mrow2, text="📐手框轨道", command=lambda: self._switch_pick_mode("set_anchor_corridor")).pack(side="left", padx=1)
+        ttk.Button(mrow2, text="🗑删", command=self._delete_selected_anchor).pack(side="left", padx=1)
         ttk.Button(mrow2, text="⚡测追踪", command=self._test_track_selected_anchor).pack(side="right", padx=1)
 
         # 折叠框 E：进图开战、识别模板与结算收尾
@@ -6647,6 +6695,7 @@ class MeishiBotGUI:
                         pass
                 if (
                     self.var_live_preview.get()
+                    and not getattr(self, "_preview_frozen", False)
                     and self.hwnd
                     and user32.IsWindow(self.hwnd)
                     and self.drag_start is None
@@ -6795,9 +6844,48 @@ class MeishiBotGUI:
             )
             self.overlay_ids.extend([oid1, oid2])
 
-        # 2. 绘制所有放卡落点（带序号 + 卡片名称）
+        # 1.5 绘制移动板块轨道框与锚点基准（帮助直观检查轨道是否隔离同款板块）
+        anchors_by_id = {}
+        for anc in self._get_moving_anchors(deck):
+            aid_a = anc.get("id", "")
+            if aid_a:
+                anchors_by_id[aid_a] = anc
+            corr = anc.get("corridor")
+            if corr and len(corr) == 4:
+                kx0, ky0 = self._game_to_canvas_xy(corr[0], corr[1])
+                kx1, ky1 = self._game_to_canvas_xy(corr[2], corr[3])
+                oid_c1 = self.canvas.create_rectangle(kx0, ky0, kx1, ky1, outline="#00e5ff", width=2, dash=(5, 3))
+                oid_c2 = self.canvas.create_text(
+                    (kx0 + kx1) // 2,
+                    max(10, ky0 - 8),
+                    text=f"📐轨道:{anc.get('name', '')}",
+                    fill="#00e5ff",
+                    font=("Microsoft YaHei", 8, "bold"),
+                )
+                self.overlay_ids.extend([oid_c1, oid_c2])
+            ax_d, ay_d = anc.get("base_x", 0), anc.get("base_y", 0)
+            if getattr(self, "_preview_frozen", False) and aid_a in self._frozen_anchor_xy:
+                ax_d, ay_d = self._frozen_anchor_xy[aid_a]
+            if ax_d > 0 or ay_d > 0:
+                acx, acy = self._game_to_canvas_xy(ax_d, ay_d)
+                oid_a1 = self.canvas.create_rectangle(acx - 9, acy - 9, acx + 9, acy + 9, outline="#00e5ff", width=2)
+                oid_a2 = self.canvas.create_text(
+                    acx, max(10, acy - 14), text=f"🛸{anc.get('name', '')}", fill="#80deea", font=("Microsoft YaHei", 8, "bold")
+                )
+                self.overlay_ids.extend([oid_a1, oid_a2])
+
+        # 2. 绘制所有放卡落点（带序号 + 卡片名称；定格画面下绑定移动板块的点直接对齐当前定格帧板块位置）
         for i, p in enumerate(deck.get("placements", []), start=1):
-            px, py = self._game_to_canvas_xy(p["x"], p["y"])
+            gx_draw, gy_draw = p["x"], p["y"]
+            p_aid = (p.get("anchor_id") or "").strip()
+            if p_aid and getattr(self, "_preview_frozen", False) and p_aid in self._frozen_anchor_xy:
+                anc_ref = anchors_by_id.get(p_aid)
+                if anc_ref is not None:
+                    dx_d = int(p["dx"]) if "dx" in p else (int(p["x"]) - int(anc_ref.get("base_x", p["x"])))
+                    dy_d = int(p["dy"]) if "dy" in p else (int(p["y"]) - int(anc_ref.get("base_y", p["y"])))
+                    fax, fay = self._frozen_anchor_xy[p_aid]
+                    gx_draw, gy_draw = fax + dx_d, fay + dy_d
+            px, py = self._game_to_canvas_xy(gx_draw, gy_draw)
             card = self.get_card_by_name(p.get("card_name", ""))
             col = card.get("color", "#ffeb3b") if card else "#ffeb3b"
             enabled = p.get("enabled", True)
@@ -6812,7 +6900,117 @@ class MeishiBotGUI:
             oid3 = self.canvas.create_text(px, py, text=label, fill="white", font=("Microsoft YaHei", 8, "bold"))
             self.overlay_ids.extend([oid1, oid2, oid3])
 
+        # 3. 定格模式提示条（避免用户误以为画面卡死）
+        if getattr(self, "_preview_frozen", False):
+            cw_now = max(320, int(self.canvas_w or 640))
+            bw = min(cw_now - 24, 340)
+            bx0 = (cw_now - bw) // 2
+            oid_b1 = self.canvas.create_rectangle(bx0, 6, bx0 + bw, 28, fill="#1a237e", outline="#00e5ff", width=1)
+            oid_b2 = self.canvas.create_text(
+                cw_now // 2, 17, text="⏸ 画面已定格 · 可从容框锚点 / 框轨道 / 点格子", fill="#e0f7fa", font=("Microsoft YaHei", 8, "bold")
+            )
+            self.overlay_ids.extend([oid_b1, oid_b2])
+
+    def _get_interactive_frame(self):
+        """获取交互录制/框选应使用的参考帧：定格时严格返回定格原帧，否则实时抓帧"""
+        if getattr(self, "_preview_frozen", False) and self._frozen_pil_img is not None:
+            return self._frozen_pil_img
+        if self.hwnd and user32.IsWindow(self.hwnd):
+            im = CAPTURER.capture_full(self.hwnd)
+            if im is not None:
+                self.current_pil_img = im
+                return im
+        return self.current_pil_img
+
+    def _refresh_frozen_anchor_positions(self, deck: dict = None):
+        """定格画面时自动定位当前定格帧中所有移动板块锚点位置，供画布叠加与精准录点使用"""
+        self._frozen_anchor_xy.clear()
+        if not getattr(self, "_preview_frozen", False) or self._frozen_pil_img is None:
+            return
+        for anc in self._get_moving_anchors(deck):
+            aid = anc.get("id", "")
+            if not aid:
+                continue
+            ok, ax, ay, _, _, _ = self._locate_anchor_live(anc, ctx=None, screen=self._frozen_pil_img)
+            if ok:
+                self._frozen_anchor_xy[aid] = (ax, ay)
+
+    def _toggle_preview_freeze(self, force_state=None, silent: bool = False):
+        """一键定格 / 恢复实时预览画面（移动板块录制神器：游戏无需暂停也能从容框锚点、框轨道、点格子）"""
+        target = (not self._preview_frozen) if force_state is None else bool(force_state)
+        if target == self._preview_frozen:
+            return
+        if target:
+            img = None
+            if self.hwnd and user32.IsWindow(self.hwnd):
+                img = CAPTURER.capture_full(self.hwnd)
+            if img is None:
+                img = self.current_pil_img
+            if img is None:
+                if not silent:
+                    messagebox.showwarning("提示", "尚未获取到游戏画面，请先打开或绑定游戏窗口后再定格！")
+                return
+            self._frozen_pil_img = img.copy()
+            self.current_pil_img = self._frozen_pil_img
+            self._preview_frozen = True
+            iw, ih = img.size
+            vc = self.config.get("preview_crop")
+            vox, voy = 0, 0
+            view_img = img
+            if vc and len(vc) == 4:
+                cx0, cy0, cx1, cy1 = [int(v) for v in vc]
+                cx0 = max(0, min(iw - 100, cx0))
+                cy0 = max(0, min(ih - 100, cy0))
+                cx1 = max(cx0 + 100, min(iw, cx1))
+                cy1 = max(cy0 + 100, min(ih, cy1))
+                vox, voy = cx0, cy0
+                view_img = img.crop((cx0, cy0, cx1, cy1))
+            vw, vh = view_img.size
+            scale = min(max(320, self.canvas_w) / vw, max(240, self.canvas_h) / vh)
+            resized = view_img.resize((max(1, int(vw * scale)), max(1, int(vh * scale))), Image.Resampling.BILINEAR)
+            self._apply_preview_frame(resized, iw, ih, scale, vox, voy)
+            self._refresh_frozen_anchor_positions()
+            if self._widget_alive(getattr(self, "btn_freeze_preview", None)):
+                self.btn_freeze_preview.config(text="▶恢复实时")
+            if self._widget_alive(getattr(self, "lbl_fps", None)):
+                self.lbl_fps.config(text="[已定格]")
+            self._redraw_canvas_overlays()
+            if not silent:
+                self.log("⏸ 已定格当前游戏画面！现在可直接框选移动板块锚点 / 轨道并点击板块格子录放卡点，完成后点【▶恢复实时】。")
+        else:
+            self._preview_frozen = False
+            self._frozen_pil_img = None
+            self._frozen_anchor_xy.clear()
+            if self._widget_alive(getattr(self, "btn_freeze_preview", None)):
+                self.btn_freeze_preview.config(text="⏸定格画面")
+            self._redraw_canvas_overlays()
+            if not silent:
+                self.log("▶ 已恢复游戏实时画面预览。")
+
+    def _compute_anchor_relative_xy(self, cur_anc: dict, gx: int, gy: int):
+        """
+        绑定移动板块录点/改点时，自动基于当前参考帧（定格帧或实时帧）定位该板块此刻的真实锚点位置，
+        反算出精准相对偏移 (dx, dy) 并归一化到锚点基准坐标，彻底告别“板块边动边录导致偏移算歪”！
+        返回: (aligned_live: bool, norm_x: int, norm_y: int, dx: int, dy: int, live_ax: int, live_ay: int, score: float)
+        """
+        base_x = int(cur_anc.get("base_x", gx))
+        base_y = int(cur_anc.get("base_y", gy))
+        ref_img = self._get_interactive_frame()
+        if ref_img is not None:
+            ok_a, ax, ay, _, _, sc_a = self._locate_anchor_live(cur_anc, ctx=None, screen=ref_img)
+            if ok_a:
+                dx = int(round(gx - ax))
+                dy = int(round(gy - ay))
+                if getattr(self, "_preview_frozen", False) and cur_anc.get("id"):
+                    self._frozen_anchor_xy[cur_anc["id"]] = (ax, ay)
+                return True, base_x + dx, base_y + dy, dx, dy, ax, ay, sc_a
+        dx_fb = int(round(gx - base_x))
+        dy_fb = int(round(gy - base_y))
+        return False, int(gx), int(gy), dx_fb, dy_fb, base_x, base_y, 0.0
+
     def refresh_preview(self):
+        if getattr(self, "_preview_frozen", False):
+            self._toggle_preview_freeze(force_state=False, silent=True)
         if not self.hwnd or not user32.IsWindow(self.hwnd):
             messagebox.showwarning("提示", "请先绑定有效的 FCBrowser 窗口（鼠标指着游戏画面按 F8）")
             return
@@ -6969,8 +7167,18 @@ class MeishiBotGUI:
             default_delay = 0.3 if plist else 1.2
             cur_anc = self._get_selected_moving_anchor()
             new_step = {"card_name": card_name, "x": gx, "y": gy, "delay": default_delay, "enabled": True}
+            anc_detail = ""
             if cur_anc:
+                aligned, nx, ny, dx_r, dy_r, ax_l, ay_l, sc_l = self._compute_anchor_relative_xy(cur_anc, gx, gy)
                 new_step["anchor_id"] = cur_anc["id"]
+                new_step["x"] = nx
+                new_step["y"] = ny
+                new_step["dx"] = dx_r
+                new_step["dy"] = dy_r
+                if aligned:
+                    anc_detail = f" [追:{cur_anc['name']} 偏移({dx_r:+d},{dy_r:+d}) 已实时对齐 匹配={sc_l:.2f}]"
+                else:
+                    anc_detail = f" [追:{cur_anc['name']} 偏移({dx_r:+d},{dy_r:+d}) ⚠当前帧未见板块,建议点⏸定格画面重录]"
             if sel and self.var_insert_after.get():
                 cur_idx = self.tree_place.index(sel[0])
                 new_step["delay"] = float(plist[cur_idx].get("delay", 0.3))
@@ -6989,8 +7197,7 @@ class MeishiBotGUI:
                 self.tree_place.see(items[insert_idx])
             self._redraw_canvas_overlays()
             self.save_config()
-            anc_tag = f" [追:{cur_anc['name']}]" if cur_anc else ""
-            self.log(f"✅ 已在第 {insert_idx+1} 步插入：【{card_name}】{anc_tag} -> ({gx}, {gy})")
+            self.log(f"✅ 已在第 {insert_idx+1} 步插入：【{card_name}】{anc_detail} -> ({gx}, {gy})")
 
         elif mode == "update_place_xy":
             sel = self.tree_place.selection()
@@ -6998,12 +7205,29 @@ class MeishiBotGUI:
                 messagebox.showinfo("提示", "请先在右侧【2.自由放卡布阵】列表中选中要调整位置的那一行！")
                 return
             idx = self.tree_place.index(sel[0])
-            deck["placements"][idx]["x"] = gx
-            deck["placements"][idx]["y"] = gy
-            self._reload_place_tree()
-            self._redraw_canvas_overlays()
-            self.save_config()
-            self.log(f"✅ 已将第 {idx+1} 步【{deck['placements'][idx]['card_name']}】的新落点改为 ({gx}, {gy})")
+            step_u = deck["placements"][idx]
+            aid_u = (step_u.get("anchor_id") or "").strip()
+            anc_u = next((a for a in self._get_moving_anchors(deck) if a.get("id") == aid_u), None) if aid_u else None
+            if anc_u is not None:
+                aligned, nx, ny, dx_r, dy_r, _, _, sc_l = self._compute_anchor_relative_xy(anc_u, gx, gy)
+                step_u["x"] = nx
+                step_u["y"] = ny
+                step_u["dx"] = dx_r
+                step_u["dy"] = dy_r
+                self._reload_place_tree()
+                self._redraw_canvas_overlays()
+                self.save_config()
+                tag_u = f"已实时对齐 匹配={sc_l:.2f}" if aligned else "⚠当前帧未见板块"
+                self.log(f"✅ 已将第 {idx+1} 步【{step_u['card_name']}】更新为 [追:{anc_u['name']} 偏移({dx_r:+d},{dy_r:+d}) {tag_u}]")
+            else:
+                step_u["x"] = gx
+                step_u["y"] = gy
+                step_u.pop("dx", None)
+                step_u.pop("dy", None)
+                self._reload_place_tree()
+                self._redraw_canvas_overlays()
+                self.save_config()
+                self.log(f"✅ 已将第 {idx+1} 步【{step_u['card_name']}】的新落点改为 ({gx}, {gy})")
 
         elif mode == "add_enter":
             name = simpledialog.askstring("添加选卡/进图点击", f"坐标 ({gx}, {gy}) 的说明：", initialvalue="点击预设卡组/开始")
@@ -7177,7 +7401,7 @@ class MeishiBotGUI:
         if gx0 is None or gx1 is None or (gx1 - gx0) < 10 or (gy1 - gy0) < 10:
             return
 
-        full_img = CAPTURER.capture_full(self.hwnd) or self.current_pil_img
+        full_img = self._get_interactive_frame()
         if full_img is None:
             return
         self.current_pil_img = full_img
@@ -7299,12 +7523,15 @@ class MeishiBotGUI:
                 deck.setdefault("options", {})["moving_tiles_mode"] = True
                 self.var_moving_tiles.set(True)
                 self.var_bind_anchor.set(aname)
+                if getattr(self, "_preview_frozen", False):
+                    self._frozen_anchor_xy[aid] = (int((gx0 + gx1) // 2), int((gy0 + gy1) // 2))
                 self._refresh_moving_anchors_ui()
                 self.click_pick_mode.set("add_place")
+                self._redraw_canvas_overlays()
                 self.save_config()
                 self.log(
                     f"🛸 已保存移动板块锚点【{aname}】(基准点 {(gx0+gx1)//2},{(gy0+gy1)//2})！"
-                    "现在直接点左侧板块上的格子加放卡点，就会自动跟随该板块移动！"
+                    "可点【📡自动学轨道】让脚本自动追踪生成轨道框，或直接点左侧板块上的格子加放卡点！"
                 )
                 win.destroy()
                 return
@@ -7316,6 +7543,7 @@ class MeishiBotGUI:
                 cur_anc["corridor"] = [int(gx0), int(gy0), int(gx1), int(gy1)]
                 self._refresh_moving_anchors_ui()
                 self.click_pick_mode.set("test_click")
+                self._redraw_canvas_overlays()
                 self.save_config()
                 self.log(f"📐 已为【{cur_anc['name']}】设定活动轨道范围 ({gx0},{gy0})->({gx1},{gy1})，多块同款板块绝不互串！")
                 win.destroy()
@@ -9173,8 +9401,8 @@ class MeishiBotGUI:
             return old_hwnd
         now_t = time.time()
         last_t = self._account_last_reopen_ts.get(acc_id, 0.0)
-        if now_t - last_t < 45.0:
-            self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 45 秒，暂缓重复重启。")
+        if now_t - last_t < 15.0:
+            self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 15 秒，暂缓重复重启。")
             return old_hwnd
         self._account_last_reopen_ts[acc_id] = now_t
         self._reopening_accounts.add(acc_id)
@@ -9337,8 +9565,8 @@ class MeishiBotGUI:
                     if attempt < max_attempts:
                         self.log(f"{pfx}⚠ {login_failed_reason}，准备第 {attempt + 1}/{max_attempts} 次重开重登...")
                         continue
-                    self.log(f"{pfx}⚠ 连续 {max_attempts} 次重登仍未进入游戏（{login_failed_reason}），稍后主循环将继续自动重试。")
-                    self._account_last_reopen_ts[acc_id] = time.time() - 30.0
+                    self.log(f"{pfx}⚠ 连续 {max_attempts} 次重登仍未进入游戏（{login_failed_reason}），15 秒后主循环将继续自动重试。")
+                    self._account_last_reopen_ts[acc_id] = time.time()
                     return final_hwnd
 
                 # 6. 自动关掉进游戏后弹出的【系统提示 / 防沉迷】确定弹窗（若刚进主城弹窗晚半拍弹出，稍等 1.5s 再复查一次！）
@@ -9387,7 +9615,7 @@ class MeishiBotGUI:
                                 self.log(f"{pfx}🧭 掉线重登成功！正在自动返回关卡【[{tgt_stage.get('category', '')}] {tgt_stage.get('name', '')}】继续刷关...")
                             else:
                                 self.log(f"{pfx}🔄 检测到画面仍停留在主城，正在自动补执行一次进关导航【{tgt_stage.get('name', '')}】...")
-                            nav_ok = self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx)
+                            nav_ok = self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx, skip_pre_disc_check=True)
                             if nav_ok or self._is_already_in_room_or_battle(ctx=ctx):
                                 break
                             self._sleep_interruptible(2.0, token)
@@ -9413,8 +9641,8 @@ class MeishiBotGUI:
                     self.log(f"{pfx}✅ 账号【{acc_name}】手动重开重登已完成（当前处于暂停/未挂机状态，已停留在主城，不会自动进关刷关）。")
                 return final_hwnd
 
-            # 全部尝试未成功时缩短冷却，允许主循环继续自愈重试
-            self._account_last_reopen_ts[acc_id] = time.time() - 30.0
+            # 全部尝试未成功时等待 15 秒冷却后由主循环继续自愈重试
+            self._account_last_reopen_ts[acc_id] = time.time()
             return final_hwnd
         finally:
             self._reopening_accounts.discard(acc_id)
@@ -9666,22 +9894,48 @@ class MeishiBotGUI:
         if not isinstance(cat.get("categories"), dict) or not cat["categories"]:
             cat["categories"] = _default_stage_catalog()["categories"]
         cat.setdefault("stages", [])
-        # 兼容老配置首次升级：若关卡库为空，自动导入内置实测全关卡（不覆盖用户后续修改）
-        if not cat["stages"] and not cat.get("_builtin_seeded"):
+        # 兼容老配置升级：首次空库或内置关卡库新增分类/全分辨率自适应画框升级时自动无损合并，绝不覆盖用户已有自定义步骤
+        if (not cat["stages"] and not cat.get("_builtin_seeded")) or int(cat.get("_builtin_ver", 0) or 0) < 3:
             self._merge_builtin_stages_into(cat)
             cat["_builtin_seeded"] = True
+            cat["_builtin_ver"] = 3
         return cat
 
     def _merge_builtin_stages_into(self, cat: dict) -> int:
-        """将内置实测关卡库增量合并进现有 stage_catalog，不覆盖用户已自定义的步骤"""
+        """将内置实测关卡库增量合并进现有 stage_catalog，并为未改过的内置步骤补齐 ref_vp，不覆盖用户已自定义的步骤"""
         builtin = _default_stage_catalog()
+
+        def _backfill_ref_vp(user_steps, ref_steps):
+            if not isinstance(user_steps, list) or not isinstance(ref_steps, list):
+                return
+            for us in user_steps:
+                if not isinstance(us, dict) or us.get("ref_vp") or ("x" not in us) or ("y" not in us):
+                    continue
+                for rs in ref_steps:
+                    if rs.get("ref_vp") and int(us.get("x", -1)) == int(rs.get("x", -2)) and int(us.get("y", -1)) == int(rs.get("y", -2)):
+                        us["ref_vp"] = list(rs["ref_vp"])
+                        break
+
         if not cat.get("exit_room_steps"):
             cat["exit_room_steps"] = copy.deepcopy(builtin["exit_room_steps"])
+        else:
+            _backfill_ref_vp(cat.get("exit_room_steps"), builtin["exit_room_steps"])
+
         for cname, cdata in builtin["categories"].items():
             if cname not in cat["categories"]:
                 cat["categories"][cname] = copy.deepcopy(cdata)
             elif not cat["categories"][cname].get("enter_steps"):
                 cat["categories"][cname]["enter_steps"] = copy.deepcopy(cdata["enter_steps"])
+            else:
+                _backfill_ref_vp(cat["categories"][cname].get("enter_steps"), cdata.get("enter_steps"))
+
+        builtin_by_id = {st["id"]: st for st in builtin["stages"]}
+        for ust in cat.get("stages") or []:
+            bst = builtin_by_id.get(ust.get("id"))
+            if bst:
+                for fld in ("enter_steps", "team_host_steps", "team_member_steps"):
+                    _backfill_ref_vp(ust.get(fld), bst.get(fld))
+
         exist_ids = {st.get("id") for st in cat.get("stages") or []}
         exist_pairs = {(st.get("category"), st.get("name")) for st in cat.get("stages") or []}
         added = 0
@@ -10719,9 +10973,14 @@ class MeishiBotGUI:
             if 0 <= idx < len(plist):
                 if cur_anc:
                     plist[idx]["anchor_id"] = cur_anc["id"]
+                    plist[idx]["dx"] = int(plist[idx]["x"]) - int(cur_anc.get("base_x", plist[idx]["x"]))
+                    plist[idx]["dy"] = int(plist[idx]["y"]) - int(cur_anc.get("base_y", plist[idx]["y"]))
                 else:
                     plist[idx].pop("anchor_id", None)
+                    plist[idx].pop("dx", None)
+                    plist[idx].pop("dy", None)
         self._reload_place_tree()
+        self._redraw_canvas_overlays()
         self.save_config()
         if cur_anc:
             self.log(f"🔗 已将选中的 {len(sel)} 个放卡步骤绑定到移动板块【{cur_anc['name']}】！")
@@ -10741,11 +11000,222 @@ class MeishiBotGUI:
         for p in deck.get("placements", []):
             if p.get("anchor_id") == aid:
                 p.pop("anchor_id", None)
+                p.pop("dx", None)
+                p.pop("dy", None)
+        self._frozen_anchor_xy.pop(aid, None)
         self.var_bind_anchor.set("(固定坐标)")
         self._refresh_moving_anchors_ui()
         self._reload_place_tree()
+        self._redraw_canvas_overlays()
         self.save_config()
         self.log(f"🗑 已删除移动板块锚点【{cur_anc['name']}】。")
+
+    def _auto_learn_selected_anchor_corridor(self):
+        """自动追踪选中的移动板块轨迹（6.5~16 秒智能检测往返周期），自动计算并保存隔离轨道框 corridor"""
+        if getattr(self, "_learning_corridor", False):
+            self._learning_corridor = False
+            self.log("⏹ 正在提前结束轨道自动学习并保存已采集轨迹...")
+            return
+        cur_anc = self._get_selected_moving_anchor()
+        if not cur_anc:
+            messagebox.showinfo("提示", "请先在【🛸 移动板块追踪】中框好并选中一个移动板块锚点！")
+            return
+        tpl_name = cur_anc.get("template", "")
+        tpl_path = os.path.join(NAV_TEMPLATE_DIR, tpl_name) if tpl_name else ""
+        if not tpl_path or not os.path.exists(tpl_path):
+            messagebox.showwarning("提示", f"未找到板块【{cur_anc.get('name', '')}】的锚点模板图片，请重新【➕框锚点】！")
+            return
+        if not self.hwnd or not user32.IsWindow(self.hwnd):
+            messagebox.showwarning("提示", "尚未绑定有效的游戏浏览器窗口！")
+            return
+
+        was_frozen = bool(getattr(self, "_preview_frozen", False))
+        if was_frozen:
+            self._toggle_preview_freeze(force_state=False, silent=True)
+
+        self._learning_corridor = True
+        if self._widget_alive(getattr(self, "btn_auto_corridor", None)):
+            self.btn_auto_corridor.config(text="⏹停学轨道")
+        aname = cur_anc.get("name", "板块")
+        self.log(f"📡 开始自动学习移动板块【{aname}】的移动轨道（最长 16 秒，走完一趟往返后自动提前完成；再点一次按钮可提前保存）...")
+
+        def _worker():
+            cap = FastWindowCapturer()
+            hwnd = int(self.hwnd)
+            thresh = float(cur_anc.get("thresh", 0.72) or 0.72)
+            base_x = int(cur_anc.get("base_x", 0))
+            base_y = int(cur_anc.get("base_y", 0))
+            try:
+                with Image.open(tpl_path) as ti:
+                    tw, th = ti.size
+            except Exception:
+                tw, th = 40, 40
+            pad_x = max(36, tw // 2 + 24)
+            pad_y = max(36, th // 2 + 24)
+
+            xs, ys = [], []
+            min_x = max_x = min_y = max_y = None
+            last_ax, last_ay = base_x, base_y
+            vx, vy = 0.0, 0.0
+            last_hit_ts = 0.0
+            t_start = time.perf_counter()
+            last_expand_ts = t_start
+            sw, sh = 0, 0
+
+            try:
+                while self._alive and self._learning_corridor:
+                    now = time.perf_counter()
+                    elapsed = now - t_start
+                    if elapsed >= 16.0:
+                        break
+                    scr = cap.capture_full(hwnd)
+                    if scr is None:
+                        time.sleep(0.1)
+                        continue
+                    sw, sh = scr.size
+                    found, ax, ay, sc = False, 0, 0, 0.0
+
+                    if not xs:
+                        # 首帧优先在基准点附近 ±150px 锁定，彻底防止跳到隔壁长得一样的同款板块
+                        rx0 = max(0, base_x - 150)
+                        ry0 = max(0, base_y - 150)
+                        rx1 = min(sw, base_x + 150)
+                        ry1 = min(sh, base_y + 150)
+                        if (rx1 - rx0) >= max(24, tw) and (ry1 - ry0) >= max(24, th):
+                            ok0, mx, my, sc0 = match_template_numpy(scr.crop((rx0, ry0, rx1, ry1)), tpl_path, thresh)
+                            if ok0:
+                                found, ax, ay, sc = True, rx0 + mx, ry0 + my, sc0
+                        if not found:
+                            okg, mx, my, scg = match_template_numpy(scr, tpl_path, thresh)
+                            if okg:
+                                found, ax, ay, sc = True, mx, my, scg
+                    else:
+                        dt_p = max(0.0, now - last_hit_ts)
+                        px = int(round(last_ax + vx * min(dt_p, 0.35)))
+                        py = int(round(last_ay + vy * min(dt_p, 0.35)))
+                        lpad = 95 if dt_p <= 0.6 else 145
+                        lx0 = max(0, px - lpad)
+                        ly0 = max(0, py - lpad)
+                        lx1 = min(sw, px + lpad)
+                        ly1 = min(sh, py + lpad)
+                        if (lx1 - lx0) >= max(24, tw) and (ly1 - ly0) >= max(24, th):
+                            okl, mx, my, scl = match_template_numpy(scr.crop((lx0, ly0, lx1, ly1)), tpl_path, thresh)
+                            if okl:
+                                found, ax, ay, sc = True, lx0 + mx, ly0 + my, scl
+                        # 若板块循环滚出屏幕再从对侧出现，仅沿已测得的主运动轴带状重捕获（防跳邻道同款板块）
+                        if (not found) and dt_p >= 0.8 and min_x is not None:
+                            cur_sx = max_x - min_x
+                            cur_sy = max_y - min_y
+                            if cur_sy >= cur_sx + 15:
+                                # 纵向移动带：锁定 X 列，全 Y 扫
+                                sx0 = max(0, min_x - pad_x - 20)
+                                sx1 = min(sw, max_x + pad_x + 20)
+                                sy0, sy1 = 0, sh
+                            elif cur_sx >= cur_sy + 15:
+                                # 横向移动带：锁定 Y 行，全 X 扫
+                                sx0, sx1 = 0, sw
+                                sy0 = max(0, min_y - pad_y - 20)
+                                sy1 = min(sh, max_y + pad_y + 20)
+                            else:
+                                sx0, sy0, sx1, sy1 = 0, 0, sw, sh
+                            if (sx1 - sx0) >= max(24, tw) and (sy1 - sy0) >= max(24, th):
+                                okb, mx, my, scb = match_template_numpy(scr.crop((sx0, sy0, sx1, sy1)), tpl_path, thresh)
+                                if okb:
+                                    found, ax, ay, sc = True, sx0 + mx, sy0 + my, scb
+
+                    if found:
+                        if last_hit_ts > 0.0:
+                            dt_v = now - last_hit_ts
+                            if 0.02 <= dt_v <= 0.8:
+                                vx = 0.6 * ((ax - last_ax) / dt_v) + 0.4 * vx
+                                vy = 0.6 * ((ay - last_ay) / dt_v) + 0.4 * vy
+                        last_ax, last_ay, last_hit_ts = ax, ay, now
+                        xs.append(ax)
+                        ys.append(ay)
+                        expanded = False
+                        if min_x is None:
+                            min_x = max_x = ax
+                            min_y = max_y = ay
+                            expanded = True
+                        else:
+                            if ax < min_x - 5:
+                                min_x = ax
+                                expanded = True
+                            elif ax < min_x:
+                                min_x = ax
+                            if ax > max_x + 5:
+                                max_x = ax
+                                expanded = True
+                            elif ax > max_x:
+                                max_x = ax
+                            if ay < min_y - 5:
+                                min_y = ay
+                                expanded = True
+                            elif ay < min_y:
+                                min_y = ay
+                            if ay > max_y + 5:
+                                max_y = ay
+                                expanded = True
+                            elif ay > max_y:
+                                max_y = ay
+                        if expanded:
+                            last_expand_ts = now
+
+                    # 满足：至少观察 6.5s 且已有明显位移 (>=20px) 且连续 3.2s 边界不再扩大 -> 判定已走完一趟往返，提前完成！
+                    if (
+                        elapsed >= 6.5
+                        and len(xs) >= 18
+                        and min_x is not None
+                        and ((max_x - min_x) >= 20 or (max_y - min_y) >= 20)
+                        and (now - last_expand_ts) >= 3.2
+                    ):
+                        break
+                    time.sleep(0.08)
+
+                elapsed_tot = time.perf_counter() - t_start
+
+                def _finish_ui():
+                    self._learning_corridor = False
+                    if self._widget_alive(getattr(self, "btn_auto_corridor", None)):
+                        self.btn_auto_corridor.config(text="📡自动学轨道")
+                    if not xs or min_x is None or sw <= 0:
+                        self.log(f"⚠ 自动学轨道失败：观察 {elapsed_tot:.1f}s 未在画面中锁定板块【{aname}】，请确认已进入对应战斗地图！")
+                    else:
+                        span_x = int(max_x - min_x)
+                        span_y = int(max_y - min_y)
+                        if span_x < 12 and span_y < 12:
+                            self.log(
+                                f"⚠ 观察 {elapsed_tot:.1f}s 内板块【{aname}】几乎未移动（X:{span_x}px / Y:{span_y}px）。"
+                                "若本关板块需在【放角色后】才开始移动，请放完角色后再点一次【📡自动学轨道】即可自动算出完整轨道！"
+                            )
+                        else:
+                            corr = [
+                                max(0, int(min_x - pad_x)),
+                                max(0, int(min_y - pad_y)),
+                                min(sw, int(max_x + pad_x)),
+                                min(sh, int(max_y + pad_y)),
+                            ]
+                            cur_anc["corridor"] = corr
+                            self._refresh_moving_anchors_ui()
+                            self.save_config()
+                            self._redraw_canvas_overlays()
+                            self.log(
+                                f"📡 自动学习轨道完成！【{aname}】追踪 {len(xs)} 帧（耗时 {elapsed_tot:.1f}s，"
+                                f"位移幅度 X:{span_x}px / Y:{span_y}px），已自动保存轨道框 ({corr[0]},{corr[1]})->({corr[2]},{corr[3]})！"
+                            )
+                    if was_frozen:
+                        self._toggle_preview_freeze(force_state=True, silent=True)
+
+                self.root.after(0, _finish_ui)
+            except Exception as exc:
+                def _err_ui():
+                    self._learning_corridor = False
+                    if self._widget_alive(getattr(self, "btn_auto_corridor", None)):
+                        self.btn_auto_corridor.config(text="📡自动学轨道")
+                    self.log(f"⚠ 自动学习轨道异常：{exc}")
+                self.root.after(0, _err_ui)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _test_track_selected_anchor(self):
         cur_anc = self._get_selected_moving_anchor()
@@ -10866,8 +11336,8 @@ class MeishiBotGUI:
         # 点击卡槽 -> 落子耗时约 85ms，保守施加提前量补偿（上限 ±38px 防抖动飞出）
         lead_x = max(-38.0, min(38.0, vx * 0.085))
         lead_y = max(-38.0, min(38.0, vy * 0.085))
-        dx_rel = int(step["x"]) - int(anchor.get("base_x", step["x"]))
-        dy_rel = int(step["y"]) - int(anchor.get("base_y", step["y"]))
+        dx_rel = int(step["dx"]) if "dx" in step else (int(step["x"]) - int(anchor.get("base_x", step["x"])))
+        dy_rel = int(step["dy"]) if "dy" in step else (int(step["y"]) - int(anchor.get("base_y", step["y"])))
         tx = int(round(ax + dx_rel + lead_x))
         ty = int(round(ay + dy_rel + lead_y))
         hwnd = self._ctx_hwnd(ctx)
@@ -12183,14 +12653,67 @@ class MeishiBotGUI:
                 pass
 
     # ==================== 自动找关 / 进关 / 退房 / 单刷与组队自动换关引擎 ====================
+    def _detect_live_game_viewport_for_hwnd(self, hwnd: int, cap, vp_cache: dict = None):
+        """检测指定浏览器窗口内 Flash 16:10 游戏画布真实区域 [x0, y0, x1, y1]，用于内置关卡全分辨率等比换算"""
+        if vp_cache is not None and hwnd in vp_cache:
+            return vp_cache[hwnd]
+        vp = None
+        scr = cap.capture_full(hwnd) if (hwnd and cap is not None) else None
+        sw, sh = (scr.size if scr is not None else (0, 0))
+        if scr is not None and sw >= 400 and sh >= 250:
+            det = auto_detect_game_viewport(scr)
+            if det and len(det) == 4:
+                dw, dh = det[2] - det[0], det[3] - det[1]
+                if dw >= 360 and dh >= 220 and (1.25 <= (dw / float(dh)) <= 2.05):
+                    vp = [int(v) for v in det]
+        # 兜底 1：若为当前主预览窗口且已存有效 preview_crop
+        if vp is None and hwnd == self.hwnd and sw >= 400 and sh >= 250:
+            pc = self.config.get("preview_crop")
+            if pc and len(pc) == 4 and 0 <= pc[0] < pc[2] <= sw + 8 and 0 <= pc[1] < pc[3] <= sh + 8:
+                pw, ph = pc[2] - pc[0], pc[3] - pc[1]
+                if pw >= 360 and ph >= 220 and (1.25 <= (pw / float(ph)) <= 2.05):
+                    vp = [int(v) for v in pc]
+        # 兜底 2：按窗口真实尺寸居中构造 16:10 画框（适配无白边全屏或纯色网页）
+        if vp is None and sw >= 400 and sh >= 250:
+            ref_ar = (BUILTIN_STAGE_REF_VP[2] - BUILTIN_STAGE_REF_VP[0]) / float(BUILTIN_STAGE_REF_VP[3] - BUILTIN_STAGE_REF_VP[1])
+            ref_h_ratio = (BUILTIN_STAGE_REF_VP[3] - BUILTIN_STAGE_REF_VP[1]) / float(BUILTIN_STAGE_REF_WIN[1])
+            est_h = min(sh, int(round(sh * ref_h_ratio)))
+            est_w = min(sw, int(round(est_h * ref_ar)))
+            if est_w > sw:
+                est_w = sw
+                est_h = min(sh, int(round(est_w / ref_ar)))
+            vx0 = max(0, (sw - est_w) // 2)
+            vp = [vx0, 0, vx0 + est_w, est_h]
+        if vp_cache is not None and vp is not None:
+            vp_cache[hwnd] = vp
+        return vp
+
+    def _scale_xy_by_ref_vp(self, rx: int, ry: int, ref_vp, hwnd: int, cap, vp_cache: dict = None):
+        """将带基准画框 ref_vp 的内置坐标无损等比换算到当前窗口游戏画布坐标（同分辨率 <=6px 误差原样返回，0px 损耗）"""
+        if (rx <= 0 and ry <= 0) or not (ref_vp and len(ref_vp) == 4):
+            return int(rx), int(ry)
+        cur_vp = self._detect_live_game_viewport_for_hwnd(hwnd, cap, vp_cache=vp_cache)
+        if not cur_vp or len(cur_vp) != 4:
+            return int(rx), int(ry)
+        rx0, ry0, rx1, ry1 = [float(v) for v in ref_vp]
+        cx0, cy0, cx1, cy1 = [float(v) for v in cur_vp]
+        if max(abs(cx0 - rx0), abs(cy0 - ry0), abs(cx1 - rx1), abs(cy1 - ry1)) <= 6.0:
+            return int(rx), int(ry)
+        rw, rh = max(1.0, rx1 - rx0), max(1.0, ry1 - ry0)
+        cw, ch = max(1.0, cx1 - cx0), max(1.0, cy1 - cy0)
+        gx = int(round(cx0 + (rx - rx0) * cw / rw))
+        gy = int(round(cy0 + (ry - ry0) * ch / rh))
+        return gx, gy
+
     def _exec_nav_steps(self, steps: list, label: str = "", token=None, ctx=None) -> bool:
-        """执行一段关卡导航步骤（支持坐标点击 / 识图找图标 / Windows 原生中文 OCR 识字找关）"""
+        """执行一段关卡导航步骤（支持坐标点击/全分辨率自适应换算 / 识图找图标 / Windows 原生中文 OCR 识字找关）"""
         if not steps:
             return True
         hwnd = self._ctx_hwnd(ctx)
         cap = self._ctx_cap(ctx)
         pfx = self._ctx_prefix(ctx)
         thresh_def = float(self.config.get("template_threshold", 0.80))
+        vp_cache = {}
         def _nav_thumb(h_now):
             try:
                 im = cap.capture_full(h_now)
@@ -12214,8 +12737,9 @@ class MeishiBotGUI:
             sname = step.get("name") or f"步骤{i+1}"
             delay = max(0.05, float(step.get("delay", 1.2) or 1.2))
             if stype == "click":
-                gx, gy = int(step.get("x", 0)), int(step.get("y", 0))
-                need_trans_wait = (i < len(steps) - 1) and (gx > 0 or gy > 0)
+                raw_x, raw_y = int(step.get("x", 0)), int(step.get("y", 0))
+                gx, gy = self._scale_xy_by_ref_vp(raw_x, raw_y, step.get("ref_vp"), hwnd, cap, vp_cache=vp_cache)
+                need_trans_wait = (i < len(steps) - 1) and (gx > 0 or gy > 0) and (not step.get("no_trans_wait", False))
                 t_before = _nav_thumb(hwnd) if need_trans_wait else None
                 if gx > 0 or gy > 0:
                     bg_click(hwnd, gx, gy)
@@ -12235,6 +12759,17 @@ class MeishiBotGUI:
                                 changed = True
                                 break
                         if (not changed) and self._is_active(token):
+                            # 画面纹丝不动时优先排查是否弹出了【异地登录/被迫下线/服务器断开】弹窗，命中则立刻中止导航转重登，绝不白点完后续全部步骤！
+                            if self.config.get("auto_reopen_on_disconnect", True):
+                                scr_st = cap.capture_full(hwnd)
+                                if scr_st is not None:
+                                    cur_dn_st = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+                                    is_d_st, d_r_st = self._detect_disconnect_popup(scr_st, cur_deck_name=cur_dn_st, allow_ocr=True)
+                                    if is_d_st:
+                                        self.log(f"{pfx}🔌 [{label or '导航'}] 第 {i+1} 步画面未切换且检测到掉线（{d_r_st}），立刻中止导航转入自动重开重登！")
+                                        if isinstance(ctx, dict):
+                                            ctx["nav_disconnect_reason"] = d_r_st
+                                        return False
                             self.log(f"{pfx}⏳ [{label or '导航'}] 第 {i+1} 步【{sname}】画面未切换（可能网卡），自动补点一次再继续...")
                             bg_click(hwnd, gx, gy)
                             for _w in range(4):
@@ -12303,17 +12838,20 @@ class MeishiBotGUI:
                     rnum = str(getattr(self, "_team_room_number", "") or "").strip()
                 joined_by_num = False
                 if rnum:
+                    inp_x, inp_y = self._scale_xy_by_ref_vp(1200, 160, BUILTIN_STAGE_REF_VP, hwnd, cap, vp_cache=vp_cache)
+                    btn_x, btn_y = self._scale_xy_by_ref_vp(1445, 155, BUILTIN_STAGE_REF_VP, hwnd, cap, vp_cache=vp_cache)
                     self.log(f"{pfx}🤝 [{label or '队员入房'}] 填入房主房号 [{rnum}] 并点击【进入房间】...")
-                    bg_clear_and_type(hwnd, 1200, 160, rnum)
+                    bg_clear_and_type(hwnd, inp_x, inp_y, rnum)
                     self._sleep_interruptible(0.25, token)
                     if self._is_active(token):
-                        bg_click(hwnd, 1445, 155)
+                        bg_click(hwnd, btn_x, btn_y)
                         self._sleep_interruptible(1.8, token)
                         if self._is_already_in_room_or_battle(ctx=ctx):
                             joined_by_num = True
                 if not joined_by_num and self._is_active(token):
-                    fbx = int(step.get("x", 1500) or 1500)
-                    fby = int(step.get("y", 745) or 745)
+                    fbx_raw = int(step.get("x", 1500) or 1500)
+                    fby_raw = int(step.get("y", 745) or 745)
+                    fbx, fby = self._scale_xy_by_ref_vp(fbx_raw, fby_raw, step.get("ref_vp"), hwnd, cap, vp_cache=vp_cache)
                     bg_click(hwnd, fbx, fby)
                     self.log(f"{pfx}🤝 [{label or '队员入房'}] 点击【快速加入】({fbx}, {fby})")
                     self._sleep_interruptible(delay, token)
@@ -12395,7 +12933,7 @@ class MeishiBotGUI:
             return True
         return False
 
-    def _navigate_to_stage(self, stage_obj: dict, role: str = "solo", token=None, ctx=None) -> bool:
+    def _navigate_to_stage(self, stage_obj: dict, role: str = "solo", token=None, ctx=None, skip_pre_disc_check: bool = False) -> bool:
         """执行指定关卡的自动寻找与进入流程，并等待房间界面就绪"""
         if not stage_obj:
             return False
@@ -12405,12 +12943,20 @@ class MeishiBotGUI:
         if not route:
             self.log(f"{pfx}⚠ 关卡【{st_label}】尚未配置进关路线或识字关键词，请先在【4.关卡计划】中录制！")
             return False
-        # 进关导航前极速预检居中【系统提示】弹窗（0.5ms 像素预筛，无弹窗时零 OCR 阻塞瞬间起跑！）
+        # 进关导航前：1) 先排查是否已掉线/顶号（避免白点世界地图4步）；2) 再极速预检居中【系统提示】弹窗并自动秒关
         hwnd0 = self._ctx_hwnd(ctx)
         cap0 = self._ctx_cap(ctx)
         if hwnd0 and user32.IsWindow(hwnd0):
             scr0 = cap0.capture_full(hwnd0)
             if scr0 is not None:
+                if (not skip_pre_disc_check) and self.config.get("auto_reopen_on_disconnect", True) and self._is_active(token):
+                    cur_dn0 = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+                    is_d0, d_r0 = self._detect_disconnect_popup(scr0, cur_deck_name=cur_dn0, allow_ocr=True)
+                    if is_d0:
+                        self.log(f"{pfx}🔌 进关导航前检测到掉线（{d_r0}），跳过点世界地图，立刻转入自动重开重登！")
+                        if isinstance(ctx, dict):
+                            ctx["nav_disconnect_reason"] = d_r0
+                        return False
                 _, has_pop0, _ = self._detect_home_lobby_state(scr0, popup_only=True)
                 if has_pop0 and self._is_active(token):
                     self._dismiss_home_notice_popup(hwnd0, screen=scr0, token=token, ctx=ctx)
@@ -13249,6 +13795,10 @@ class MeishiBotGUI:
                     )
                     return
 
+        # 启动刷关前若画面处于定格状态，自动恢复实时预览
+        if getattr(self, "_preview_frozen", False):
+            self._toggle_preview_freeze(force_state=False, silent=True)
+
         pinned_deck = self.var_active_deck.get()
         if cur_key.startswith("hwnd:"):
             cur_key = f"hwnd:{pinned_hwnd}"
@@ -13580,36 +14130,89 @@ class MeishiBotGUI:
             if init_stage is not None and self._is_active(my_token):
                 self._apply_stage_deck_for_ctx(ctx, init_stage, init_p_item)
                 if not self._is_already_in_room_or_battle(ctx=ctx):
-                    if is_team and role == "member":
-                        _set_prog("等房主建房")
-                        wait_dl = time.time() + 35.0
-                        while self._is_active(my_token) and time.time() < wait_dl:
-                            with self._team_lock:
-                                hr = bool(self._team_host_room_ready)
-                            if hr:
-                                break
-                            self._sleep_interruptible(0.4, my_token)
-                        if self._is_active(my_token):
-                            _set_prog(f"进房:{init_stage.get('name', '')}")
-                            self._navigate_to_stage(init_stage, role="member", token=my_token, ctx=ctx)
-                    else:
-                        if is_team and role == "host":
-                            with self._team_lock:
-                                self._team_host_room_ready = False
-                        _set_prog(f"找关:{init_stage.get('name', '')}")
-                        self._navigate_to_stage(
-                            init_stage,
-                            role=("host" if (is_team and role == "host") else "solo"),
-                            token=my_token,
-                            ctx=ctx,
-                        )
-                        if is_team and role == "host":
-                            rn_now = self._read_room_number_from_screen(ctx=ctx)
-                            with self._team_lock:
-                                self._team_room_number = rn_now
-                                self._team_host_room_ready = True
-                            if rn_now:
-                                self.log(f"{pfx}👑 房主已就位（房间号: {rn_now}），已通知队员精准入房！")
+                    # 启动首检：若画面已弹出【异地登录/被迫下线/服务器断开】或断网报错页，直接先重开重登（登进后自动进关），绝不先白点世界地图！
+                    reopened_on_start = False
+                    if self.config.get("auto_reopen_on_disconnect", True) and self._is_active(my_token):
+                        h_init = self._ctx_hwnd(ctx)
+                        cap_init = self._ctx_cap(ctx)
+                        if h_init and user32.IsWindow(h_init):
+                            scr_init = cap_init.capture_full(h_init)
+                            if scr_init is not None:
+                                dn_init = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+                                is_disc0, disc_reason0 = self._detect_disconnect_popup(scr_init, cur_deck_name=dn_init, allow_ocr=True)
+                                if is_disc0 and self._is_active(my_token):
+                                    if is_team and role == "member":
+                                        with self._team_lock:
+                                            self._team_member_ready[acc_id] = False
+                                    _set_prog("掉线重开")
+                                    self._exec_disconnect_reopen_and_relogin(
+                                        acc=(ctx.get("acc") if ctx else None),
+                                        old_hwnd=h_init,
+                                        token=my_token,
+                                        ctx=ctx,
+                                        reason=disc_reason0,
+                                    )
+                                    reopened_on_start = True
+                                    last_disconnect_ocr_ts = time.perf_counter()
+                                    last_home_recover_ts = time.perf_counter()
+                    if (not reopened_on_start) and self._is_active(my_token):
+                        if is_team and role == "member":
+                            _set_prog("等房主建房")
+                            wait_dl = time.time() + 35.0
+                            while self._is_active(my_token) and time.time() < wait_dl:
+                                with self._team_lock:
+                                    hr = bool(self._team_host_room_ready)
+                                if hr:
+                                    break
+                                self._sleep_interruptible(0.4, my_token)
+                            if self._is_active(my_token):
+                                _set_prog(f"进房:{init_stage.get('name', '')}")
+                                self._navigate_to_stage(init_stage, role="member", token=my_token, ctx=ctx, skip_pre_disc_check=True)
+                                if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+                                    disc_r_m = ctx.pop("nav_disconnect_reason", "")
+                                    with self._team_lock:
+                                        self._team_member_ready[acc_id] = False
+                                    _set_prog("掉线重开")
+                                    self._exec_disconnect_reopen_and_relogin(
+                                        acc=(ctx.get("acc") if ctx else None),
+                                        old_hwnd=self._ctx_hwnd(ctx),
+                                        token=my_token,
+                                        ctx=ctx,
+                                        reason=disc_r_m,
+                                    )
+                                    last_disconnect_ocr_ts = time.perf_counter()
+                                    last_home_recover_ts = time.perf_counter()
+                        else:
+                            if is_team and role == "host":
+                                with self._team_lock:
+                                    self._team_host_room_ready = False
+                            _set_prog(f"找关:{init_stage.get('name', '')}")
+                            self._navigate_to_stage(
+                                init_stage,
+                                role=("host" if (is_team and role == "host") else "solo"),
+                                token=my_token,
+                                ctx=ctx,
+                                skip_pre_disc_check=True,
+                            )
+                            if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+                                disc_r_nav = ctx.pop("nav_disconnect_reason", "")
+                                _set_prog("掉线重开")
+                                self._exec_disconnect_reopen_and_relogin(
+                                    acc=(ctx.get("acc") if ctx else None),
+                                    old_hwnd=self._ctx_hwnd(ctx),
+                                    token=my_token,
+                                    ctx=ctx,
+                                    reason=disc_r_nav,
+                                )
+                                last_disconnect_ocr_ts = time.perf_counter()
+                                last_home_recover_ts = time.perf_counter()
+                            elif is_team and role == "host":
+                                rn_now = self._read_room_number_from_screen(ctx=ctx)
+                                with self._team_lock:
+                                    self._team_room_number = rn_now
+                                    self._team_host_room_ready = True
+                                if rn_now:
+                                    self.log(f"{pfx}👑 房主已就位（房间号: {rn_now}），已通知队员精准入房！")
                 elif is_team and role == "host":
                     rn_now = self._read_room_number_from_screen(ctx=ctx)
                     with self._team_lock:
@@ -13652,6 +14255,19 @@ class MeishiBotGUI:
                                     token=my_token,
                                     ctx=ctx,
                                 )
+                                if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+                                    disc_r_sw = ctx.pop("nav_disconnect_reason", "")
+                                    _set_prog("掉线重开")
+                                    self._exec_disconnect_reopen_and_relogin(
+                                        acc=(ctx.get("acc") if ctx else None),
+                                        old_hwnd=self._ctx_hwnd(ctx),
+                                        token=my_token,
+                                        ctx=ctx,
+                                        reason=disc_r_sw,
+                                    )
+                                    last_disconnect_ocr_ts = time.perf_counter()
+                                    last_home_recover_ts = time.perf_counter()
+                                    continue
                             if is_team and role == "host":
                                 rn_now = self._read_room_number_from_screen(ctx=ctx)
                                 with self._team_lock:
