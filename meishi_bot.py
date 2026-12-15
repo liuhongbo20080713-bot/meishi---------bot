@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 3.1.9 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.1.11 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -35,7 +35,7 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-APP_VERSION = "3.1.9"
+APP_VERSION = "3.1.11"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -9401,8 +9401,8 @@ class MeishiBotGUI:
             return old_hwnd
         now_t = time.time()
         last_t = self._account_last_reopen_ts.get(acc_id, 0.0)
-        if now_t - last_t < 15.0:
-            self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 15 秒，暂缓重复重启。")
+        if now_t - last_t < 5.0:
+            self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 5 秒，暂缓重复重启。")
             return old_hwnd
         self._account_last_reopen_ts[acc_id] = now_t
         self._reopening_accounts.add(acc_id)
@@ -9565,7 +9565,7 @@ class MeishiBotGUI:
                     if attempt < max_attempts:
                         self.log(f"{pfx}⚠ {login_failed_reason}，准备第 {attempt + 1}/{max_attempts} 次重开重登...")
                         continue
-                    self.log(f"{pfx}⚠ 连续 {max_attempts} 次重登仍未进入游戏（{login_failed_reason}），15 秒后主循环将继续自动重试。")
+                    self.log(f"{pfx}⚠ 连续 {max_attempts} 次重登仍未进入游戏（{login_failed_reason}），5 秒后主循环将继续自动重试。")
                     self._account_last_reopen_ts[acc_id] = time.time()
                     return final_hwnd
 
@@ -9616,6 +9616,8 @@ class MeishiBotGUI:
                             else:
                                 self.log(f"{pfx}🔄 检测到画面仍停留在主城，正在自动补执行一次进关导航【{tgt_stage.get('name', '')}】...")
                             nav_ok = self._navigate_to_stage(tgt_stage, role=role, token=token, ctx=ctx, skip_pre_disc_check=True)
+                            if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+                                break
                             if nav_ok or self._is_already_in_room_or_battle(ctx=ctx):
                                 break
                             self._sleep_interruptible(2.0, token)
@@ -9641,7 +9643,7 @@ class MeishiBotGUI:
                     self.log(f"{pfx}✅ 账号【{acc_name}】手动重开重登已完成（当前处于暂停/未挂机状态，已停留在主城，不会自动进关刷关）。")
                 return final_hwnd
 
-            # 全部尝试未成功时等待 15 秒冷却后由主循环继续自愈重试
+            # 全部尝试未成功时等待 5 秒冷却后由主循环继续自愈重试
             self._account_last_reopen_ts[acc_id] = time.time()
             return final_hwnd
         finally:
@@ -12964,6 +12966,8 @@ class MeishiBotGUI:
             return False
         self.log(f"{pfx}🧭 开始自动寻找并进入关卡【{st_label}】({len(route)} 步)...")
         ok = self._exec_nav_steps(route, label=f"进关:{stage_obj.get('name', '')}", token=token, ctx=ctx)
+        if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+            return False
         # 进入后最多等 6 秒确认已到达房间（识别到开始/准备按钮即提前放行）
         hwnd = self._ctx_hwnd(ctx)
         cap = self._ctx_cap(ctx)
@@ -12971,10 +12975,13 @@ class MeishiBotGUI:
         thresh = float(self.config.get("template_threshold", 0.84))
         tpl_sel = self._resolve_template("stage_select.png", cur_deck_name)
         tpl_rdy = self._resolve_template("stage_ready.png", cur_deck_name)
+        has_room_tpl = (role == "member" and os.path.exists(tpl_rdy)) or os.path.exists(tpl_sel)
         deadline = time.time() + 6.0
+        last_scr_nav = None
         while self._is_active(token) and time.time() < deadline:
             scr = cap.capture_full(hwnd)
             if scr is not None:
+                last_scr_nav = scr
                 if role == "member" and os.path.exists(tpl_rdy):
                     f_r, _, _, _ = match_template_numpy(scr, tpl_rdy, thresh)
                     if f_r:
@@ -12986,7 +12993,17 @@ class MeishiBotGUI:
                         self.log(f"{pfx}✅ 已成功进入关卡【{st_label}】房间（检测到开战按钮）！")
                         return True
             self._sleep_interruptible(0.4, token)
-        return ok
+        # 6 秒仍未见到房间按钮时，立刻排查一次是否刚在进关途中被顶号/掉线，命中则立刻转重登绝不空等！
+        if self._is_active(token) and self.config.get("auto_reopen_on_disconnect", True):
+            scr_chk_end = cap.capture_full(hwnd) or last_scr_nav
+            if scr_chk_end is not None:
+                is_d_end, d_r_end = self._detect_disconnect_popup(scr_chk_end, cur_deck_name=cur_deck_name, allow_ocr=True)
+                if is_d_end:
+                    self.log(f"{pfx}🔌 进关后未见开战按钮且检测到掉线（{d_r_end}），立刻转入自动重开重登！")
+                    if isinstance(ctx, dict):
+                        ctx["nav_disconnect_reason"] = d_r_end
+                    return False
+        return (False if has_room_tpl else ok)
 
     def _get_plan_owner_for_ctx(self, ctx=None):
         """解析该运行上下文应使用的关卡计划归属对象（组队队员开启跟随时自动共享房主计划）"""
@@ -14392,7 +14409,7 @@ class MeishiBotGUI:
                             #     模板(stage_disconnect.png)每次 ~5ms 秒检；屏幕中央离线中文 OCR 仅在空闲/卡顿/未见火苗时每 12s 抽检，正常战斗 0 开销！
                             if self.config.get("auto_reopen_on_disconnect", True):
                                 allow_disc_ocr = (
-                                    (now_mono - last_disconnect_ocr_ts >= 12.0)
+                                    (now_mono - last_disconnect_ocr_ts >= 6.0)
                                     and (
                                         (not actively_placing)
                                         or (not battle_fire_locked)
@@ -14423,7 +14440,11 @@ class MeishiBotGUI:
                                     _reset_battle_fire_lock()
                                     has_entered_battle = False
                                     last_stage_scan_ts = 0.0
-                                    last_disconnect_ocr_ts = time.perf_counter()
+                                    # 若重登回关途中再次被顶号或尚未成功进入房间，立刻允许下一轮秒检掉线，绝不憋 6 秒再查！
+                                    if (isinstance(ctx, dict) and ctx.pop("nav_disconnect_reason", "")) or (not self._is_already_in_room_or_battle(ctx=ctx)):
+                                        last_disconnect_ocr_ts = 0.0
+                                    else:
+                                        last_disconnect_ocr_ts = time.perf_counter()
                                     last_home_recover_ts = time.perf_counter()
                                     last_place_ok_ts = time.perf_counter()
                                     continue
@@ -14756,12 +14777,8 @@ class MeishiBotGUI:
                         card = self._ctx_card(cname, ctx)
                         card_cost = 0 if ("铲" in cname) else (int(card.get("cost", 0)) if card else 0)
                         fire_roi = self._ctx_fire_roi(ctx)
-                        _set_prog(
-                            f"{'🛸' if is_deferred else ''}{step_no}/{len(active_steps)}[{cname}]",
-                            f"▶ 正在执行：{'[移动补种] ' if is_deferred else ''}第 {step_no}/{len(active_steps)} 步【{cname}】",
-                        )
 
-                        # (a) 1ms 局部 ROI 读取火苗（不在战斗界面或火苗不足时原地等待）
+                        # (a) 1ms 局部 ROI 读取火苗（尚未进战斗时绝不误显“正在执行第1步”或刷屏“尚未检测到战斗火苗”，静默等待房间/战斗就绪！）
                         need_wait_fire = False
                         if opts.get("wait_for_fire", True) and fire_roi and len(fire_roi) == 4:
                             cur_fire = self._read_fire_fast(ctx=ctx)
@@ -14769,15 +14786,19 @@ class MeishiBotGUI:
                                 need_wait_fire = True
                                 if in_shovel_burst:
                                     last_stage_scan_ts = 0.0
-                                now_ts = time.time()
-                                if now_ts - last_wait_fire_log_ts >= 3.0:
-                                    last_wait_fire_log_ts = now_ts
-                                    self.log(f"{pfx}⏳ 尚未检测到战斗火苗数值(可能正在加载/等待开战)，原地等待不跳步...")
+                                if has_entered_battle:
+                                    now_ts = time.time()
+                                    if now_ts - last_wait_fire_log_ts >= 3.0:
+                                        last_wait_fire_log_ts = now_ts
+                                        self.log(f"{pfx}⏳ 尚未检测到战斗火苗数值(可能正在加载/等待开战)，原地等待不跳步...")
+                                else:
+                                    _set_prog("等待进房/开战", "⏳ 等待进入房间或开战中...")
                             else:
                                 # 尚未进战时核对一次顶栏卡槽图标，绝不把岛屿/主城杂项数字误认成已进战斗！
                                 _ic_chk = [c for c in cur_deck.get("cards", []) if isinstance(c, dict) and c.get("icon") and "铲" not in c.get("name", "")]
                                 if (not has_entered_battle) and _ic_chk and (not self._is_battle_card_bar_visible(_ic_chk[0], ctx=ctx)):
                                     need_wait_fire = True
+                                    _set_prog("等待进房/开战", "⏳ 等待进入房间或开战中...")
                                 else:
                                     has_entered_battle = True
                                     if is_team and role == "member":
@@ -14794,12 +14815,25 @@ class MeishiBotGUI:
                                         if now_ts - last_wait_fire_log_ts >= 3.0:
                                             last_wait_fire_log_ts = now_ts
                                             self.log(f"{pfx}🔥 第 {place_idx+1} 步【{cname}】需要 {card_cost} 火，当前 {cur_fire} 火，等待攒火...")
+                        elif not has_entered_battle:
+                            # 关闭等火苗时也需先确认顶栏战斗卡槽真实出现才开始执行放卡，防主城/地图误点！
+                            _ic_chk2 = [c for c in cur_deck.get("cards", []) if isinstance(c, dict) and c.get("icon") and "铲" not in c.get("name", "")]
+                            if _ic_chk2 and not self._is_battle_card_bar_visible(_ic_chk2[0], ctx=ctx):
+                                need_wait_fire = True
+                                _set_prog("等待进房/开战", "⏳ 等待进入房间或开战中...")
+                            else:
+                                has_entered_battle = True
 
                         if need_wait_fire:
-                            if self._should_auto_pickup(opts, ctx=ctx) and local_latest_fire is not None and self._is_active(my_token):
+                            if has_entered_battle and self._should_auto_pickup(opts, ctx=ctx) and local_latest_fire is not None and self._is_active(my_token):
                                 self._exec_collect_fire(ctx=ctx, token=my_token)
                             self._sleep_interruptible(0.22, my_token)
                             continue
+
+                        _set_prog(
+                            f"{'🛸' if is_deferred else ''}{step_no}/{len(active_steps)}[{cname}]",
+                            f"▶ 正在执行：{'[移动补种] ' if is_deferred else ''}第 {step_no}/{len(active_steps)} 步【{cname}】",
+                        )
 
                         if not self._is_active(my_token):
                             break
