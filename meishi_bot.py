@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 3.2.0 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.2.4 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -35,7 +35,7 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.6"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -1518,6 +1518,17 @@ def bg_click_fast(hwnd: int, x: int, y: int):
     user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
 
 
+def bg_click_turbo(hwnd: int, x: int, y: int):
+    """极速连刷专用后台左键点击（20ms 移入 + 22ms 按下，兼顾 Flash 渲染帧稳定识别与极限连刷速度）"""
+    cx, cy = _to_client_xy(hwnd, x, y)
+    lparam = make_lparam(cx, cy)
+    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+    time.sleep(0.020)
+    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+    time.sleep(0.022)
+    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+
+
 def bg_send_vk(hwnd: int, vk: int):
     """纯后台发送单次虚拟按键（带扫描码，兼容 Chromium 渲染层）"""
     scan = user32.MapVirtualKeyW(vk, 0) & 0xFF
@@ -1952,6 +1963,44 @@ def match_template_numpy(screen_img: Image.Image, template_path: str, threshold:
     best_y = int(max_idx[0] * step + th // 2)
     best_x = int(max_idx[1] * step + tw // 2)
     return (best_score >= threshold), best_x, best_y, best_score
+
+
+def match_template_roi_cached(
+    cap, hwnd: int, template_path: str, threshold: float, roi_cache: dict, force_full: bool = False
+):
+    """
+    极速局部 ROI 缓存模板匹配（~1.5ms/次，比全屏抓帧+FFT快 15~20 倍）：
+    - 首次或 force_full 时走全屏匹配，命中后自动记录模板周边 44px 缓冲框到 roi_cache；
+    - 后续轮次仅抓取该局部小框做匹配，既快又准；外部可每 N 帧传 force_full=True 兜底防窗口移位。
+    """
+    if not os.path.exists(template_path) or cap is None or not hwnd:
+        return False, 0, 0, 0.0
+    if (not force_full) and isinstance(roi_cache, dict) and template_path in roi_cache:
+        rx1, ry1, rx2, ry2 = roi_cache[template_path]
+        roi_img = cap.capture_roi(hwnd, rx1, ry1, rx2, ry2)
+        if roi_img is not None:
+            ok, lx, ly, sc = match_template_numpy(roi_img, template_path, threshold)
+            if ok:
+                return True, rx1 + lx, ry1 + ly, sc
+            return False, 0, 0, sc
+    scr = cap.capture_full(hwnd)
+    if scr is None:
+        return False, 0, 0, 0.0
+    ok, bx, by, sc = match_template_numpy(scr, template_path, threshold)
+    if ok and isinstance(roi_cache, dict):
+        try:
+            with Image.open(template_path) as ti:
+                tw, th = ti.size
+            pad = 44
+            roi_cache[template_path] = (
+                max(0, bx - tw // 2 - pad),
+                max(0, by - th // 2 - pad),
+                min(scr.width, bx + tw // 2 + pad),
+                min(scr.height, by + th // 2 + pad),
+            )
+        except Exception:
+            pass
+    return ok, bx, by, sc
 
 
 # ==================== 3.5 实时火苗数字识别引擎（零依赖 + 支持一键样本校准） ====================
@@ -2568,7 +2617,28 @@ def _default_stage_catalog() -> dict:
             if "x" in _st and "y" in _st and "ref_vp" not in _st:
                 _st["ref_vp"] = list(BUILTIN_STAGE_REF_VP)
 
+    mota_cake_stage = {
+        "id": "mw_mota_cake",
+        "category": "美味岛",
+        "name": "魔塔蛋糕",
+        "default_deck": "",
+        "ocr_keyword": "魔塔蛋糕",
+        "no_room_wait": True,
+        "enter_steps": [
+            {"type": "click", "name": "进入【魔塔蛋糕】", "x": 1418, "y": 545, "delay": 2.2, "ref_vp": list(BUILTIN_STAGE_REF_VP)},
+        ],
+        "team_host_steps": [
+            {"type": "click", "name": "进入【魔塔蛋糕】", "x": 1418, "y": 545, "delay": 2.2, "ref_vp": list(BUILTIN_STAGE_REF_VP)},
+        ],
+        "team_member_steps": [
+            {"type": "click", "name": "进入【魔塔蛋糕】", "x": 1418, "y": 545, "delay": 2.2, "ref_vp": list(BUILTIN_STAGE_REF_VP)},
+        ],
+        "exit_steps": [],
+    }
+
     stages = [_make_preset_stage(*row) for row in raw_stages] + [
+        mota_cake_stage,
+    ] + [
         _make_preset_stage(*row, click_delay=2.6) for row in bounty_stages
     ]
     return {
@@ -2578,7 +2648,7 @@ def _default_stage_catalog() -> dict:
         "team_join_steps": [],
         "categories": categories,
         "stages": stages,
-        "_builtin_ver": 3,
+        "_builtin_ver": 4,
     }
 
 
@@ -4134,6 +4204,7 @@ class MeishiBotGUI:
         self._account_clear_names = {}
         self._account_last_clear_ts = {}
         self._account_round_start_ts = {}
+        self._account_loaded_stages = {}  # {acc_key: set(stage_key)} 本次登录后已加载过的关卡，重登自动清空
         self._eta_tick_job = None
         self._stealth_active = False
         self._stealth_root_hwnd = 0
@@ -4965,6 +5036,7 @@ class MeishiBotGUI:
         deck["hero"].setdefault("wait_after", 4.0)
         prof = deck.setdefault("proficiency", {})
         prof.setdefault("enabled", False)
+        prof.setdefault("turbo_mode", False)
         prof.setdefault("max_battle_sec", 8.0)
         prof.setdefault("done_wait_sec", 0.35)
         prof.setdefault("exit_clicks", [])
@@ -5416,6 +5488,7 @@ class MeishiBotGUI:
             pady=(3, 0),
         )
         self.var_prof_enabled = tk.BooleanVar(value=False)
+        self.var_prof_turbo = tk.BooleanVar(value=False)
         prow1 = ttk.Frame(self.sec_proficiency.body)
         prow1.pack(fill="x", pady=1)
         ttk.Checkbutton(prow1, text="启用快退刷熟练度", variable=self.var_prof_enabled, command=self._save_proficiency_ui).pack(side="left", padx=2)
@@ -5426,6 +5499,15 @@ class MeishiBotGUI:
         self.ent_prof_done_wait = ttk.Entry(prow1, width=4)
         self.ent_prof_done_wait.pack(side="left", padx=1)
         ttk.Button(prow1, text="存", command=self._save_proficiency_ui).pack(side="right", padx=1)
+
+        prow1b = ttk.Frame(self.sec_proficiency.body)
+        prow1b.pack(fill="x", pady=1)
+        ttk.Checkbutton(
+            prow1b,
+            text="⚡极速连刷(第2轮起压缩过渡/放角色/放卡等待，冲刺3秒级循环)",
+            variable=self.var_prof_turbo,
+            command=self._save_proficiency_ui,
+        ).pack(side="left", padx=2)
 
         prow2 = ttk.Frame(self.sec_proficiency.body)
         prow2.pack(fill="x", pady=1)
@@ -7390,15 +7472,23 @@ class MeishiBotGUI:
             def_dl = 1.5 if step_no == 1 else 1.2
             nm = simpledialog.askstring("录制选层重进步骤", f"第 {step_no} 步坐标 ({gx}, {gy}) 说明：", initialvalue=def_nm)
             if nm:
-                dl_s = simpledialog.askstring("点击后等待(秒)", f"点完【{nm}】后等待几秒（选层切入建议 1.2~1.8）：", initialvalue=str(def_dl))
+                dl_s = simpledialog.askstring("点击后等待(秒)", f"点完【{nm}】后等待几秒（向左翻页建议 0.3~0.5，点楼层建议 1.2~1.8）：", initialvalue=str(def_dl))
                 try:
                     dl_v = max(0.05, float(dl_s)) if dl_s is not None else def_dl
                 except Exception:
                     dl_v = def_dl
-                re_list.append({"name": nm.strip(), "x": gx, "y": gy, "delay": dl_v})
+                first_only = messagebox.askyesno(
+                    "是否仅首轮执行？",
+                    f"步骤【{nm.strip()}】是否设为【仅首轮执行】？\n\n"
+                    "• 点【是】：仅启动第 1 轮（或掉线重登后首轮）执行，例如向左翻到最左侧第 1 层，第 2 轮起自动跳过\n"
+                    "• 点【否】：每一轮退出回到选层后都执行，例如点击第 1 层 / 开始挑战",
+                    default="no",
+                )
+                re_list.append({"name": nm.strip(), "x": gx, "y": gy, "delay": dl_v, "first_only": bool(first_only)})
                 self._reload_proficiency_ui()
                 self.save_config()
-                self.log(f"✅ 已录选层重进第 {len(re_list)} 步【{nm.strip()}】({gx},{gy}, 等{dl_v:.2f}s)（如需继续加步请直接点，录完点【🖱恢复测点】）！")
+                fo_tag = " [仅首轮]" if first_only else ""
+                self.log(f"✅ 已录选层重进第 {len(re_list)} 步【{nm.strip()}】{fo_tag}({gx},{gy}, 等{dl_v:.2f}s)（如需继续加步请直接点，录完点【🖱恢复测点】）！")
 
         elif mode == "pick_deck_arrow":
             self.config["deck_page_arrow_xy"] = [gx, gy]
@@ -9681,7 +9771,8 @@ class MeishiBotGUI:
                         cur_hwnd = new_hwnd
                         continue
 
-                # 4. 自动填入账密登录 + 执行进服点击
+                # 4. 自动填入账密登录 + 执行进服点击（重登清掉本账号已加载关卡缓存，确保重登后首进自动等加载）
+                self._reset_loaded_stages_for_account(acc=acc, ctx=ctx)
                 self._exec_auto_login(acc=acc, token=token, target_hwnd=new_hwnd)
                 if not self._is_active(token) or not getattr(self, "_alive", True):
                     return new_hwnd
@@ -9946,6 +10037,7 @@ class MeishiBotGUI:
             return False
 
         self._logging_in_accounts.add(acc_id)
+        self._reset_loaded_stages_for_account(acc=acc)
         root_h = get_root_window(hwnd)
         temp_stealth_ok = False
         temp_stealth_saved = None
@@ -10110,11 +10202,11 @@ class MeishiBotGUI:
         if not isinstance(cat.get("categories"), dict) or not cat["categories"]:
             cat["categories"] = _default_stage_catalog()["categories"]
         cat.setdefault("stages", [])
-        # 兼容老配置升级：首次空库或内置关卡库新增分类/全分辨率自适应画框升级时自动无损合并，绝不覆盖用户已有自定义步骤
-        if (not cat["stages"] and not cat.get("_builtin_seeded")) or int(cat.get("_builtin_ver", 0) or 0) < 3:
+        # 兼容老配置升级：首次空库或内置关卡库新增分类/关卡/全分辨率自适应画框升级时自动无损合并，绝不覆盖用户已有自定义步骤
+        if (not cat["stages"] and not cat.get("_builtin_seeded")) or int(cat.get("_builtin_ver", 0) or 0) < 4:
             self._merge_builtin_stages_into(cat)
             cat["_builtin_seeded"] = True
-            cat["_builtin_ver"] = 3
+            cat["_builtin_ver"] = 4
         return cat
 
     def _merge_builtin_stages_into(self, cat: dict) -> int:
@@ -11594,6 +11686,7 @@ class MeishiBotGUI:
                 opts.setdefault("continue_resets_battle", False)
                 prof = d.setdefault("proficiency", {})
                 prof.setdefault("enabled", False)
+                prof.setdefault("turbo_mode", False)
                 prof.setdefault("max_battle_sec", 8.0)
                 prof.setdefault("done_wait_sec", 0.35)
                 prof.setdefault("exit_clicks", [])
@@ -11608,11 +11701,14 @@ class MeishiBotGUI:
         deck = self.get_cur_deck()
         prof = deck.setdefault("proficiency", {})
         en = bool(prof.get("enabled", False))
+        tb = bool(prof.get("turbo_mode", False))
         max_s = float(prof.get("max_battle_sec", 8.0) or 8.0)
         done_w = float(prof.get("done_wait_sec", 0.35) or 0.35)
         ex_list = prof.get("exit_clicks") or []
         re_list = prof.get("reenter_clicks") or []
         self.var_prof_enabled.set(en)
+        if hasattr(self, "var_prof_turbo"):
+            self.var_prof_turbo.set(tb)
         self.ent_prof_max_sec.delete(0, "end")
         self.ent_prof_max_sec.insert(0, f"{max_s:g}")
         self.ent_prof_done_wait.delete(0, "end")
@@ -11623,13 +11719,17 @@ class MeishiBotGUI:
         else:
             self.lbl_prof_exit.config(text="快退: 未录(先点退出再点确认)")
         if re_list:
-            re_txt = "→".join(str(s.get("name", "点")) for s in re_list[:3])
+            re_txt = "→".join(
+                (("[首]" if s.get("first_only") else "") + str(s.get("name", "点")))
+                for s in re_list[:3]
+            )
             self.lbl_prof_reenter.config(text=f"重进({len(re_list)}步): {re_txt}")
         else:
             self.lbl_prof_reenter.config(text="重进: 未录(选层点回魔塔)")
         if hasattr(self, "sec_proficiency"):
             if en:
-                self.sec_proficiency.set_summary(f"已启用 · 限时{max_s:g}s · 退{len(ex_list)}步/进{len(re_list)}步")
+                tb_tag = "⚡极速" if tb else ""
+                self.sec_proficiency.set_summary(f"已启用{tb_tag} · 限时{max_s:g}s · 退{len(ex_list)}步/进{len(re_list)}步")
             elif ex_list or re_list:
                 self.sec_proficiency.set_summary(f"已录退{len(ex_list)}步/进{len(re_list)}步(未勾选)")
             else:
@@ -11639,6 +11739,8 @@ class MeishiBotGUI:
         deck = self.get_cur_deck()
         prof = deck.setdefault("proficiency", {})
         prof["enabled"] = bool(self.var_prof_enabled.get())
+        if hasattr(self, "var_prof_turbo"):
+            prof["turbo_mode"] = bool(self.var_prof_turbo.get())
         try:
             prof["max_battle_sec"] = max(1.5, min(30.0, float(self.ent_prof_max_sec.get().strip() or 8.0)))
         except Exception:
@@ -11650,8 +11752,9 @@ class MeishiBotGUI:
         self._reload_proficiency_ui()
         self.save_config()
         if prof["enabled"]:
+            tb_hint = "，已开启⚡极速连刷(第2轮起全速冲刺)" if prof.get("turbo_mode") else ""
             self.log(
-                f"🎓 已启用【刷卡片熟练度快退模式】（开局限时 {prof['max_battle_sec']:g}s 强制快退，放完后等 {prof['done_wait_sec']:g}s 立刻退出）！"
+                f"🎓 已启用【刷卡片熟练度快退模式】（开局限时 {prof['max_battle_sec']:g}s 强制快退，放完后等 {prof['done_wait_sec']:g}s 立刻退出{tb_hint}）！"
             )
 
     def _clear_prof_exit(self):
@@ -11699,7 +11802,8 @@ class MeishiBotGUI:
             self.log(f"⚡ [测重进] 开始依次执行 {len(steps)} 步选层重进操作...")
             for idx_s, st in enumerate(steps, start=1):
                 bg_click(self.hwnd, int(st["x"]), int(st["y"]))
-                self.log(f"  [测重进] ({idx_s}/{len(steps)}) 点击【{st.get('name', '点')}】({st['x']}, {st['y']})")
+                fo_t = "[仅首轮] " if st.get("first_only") else ""
+                self.log(f"  [测重进] ({idx_s}/{len(steps)}) {fo_t}点击【{st.get('name', '点')}】({st['x']}, {st['y']})")
                 time.sleep(max(0.05, float(st.get("delay", 1.2) or 1.2)))
             self._park_cursor_left()
         threading.Thread(target=_run, daemon=True).start()
@@ -11905,31 +12009,46 @@ class MeishiBotGUI:
         )
         return True
 
-    def _exec_enter_sequence(self, token=None, ctx=None):
+    def _exec_enter_sequence(self, token=None, ctx=None, turbo: bool = False):
         hwnd = self._ctx_hwnd(ctx)
         deck = self._ctx_deck(ctx)
         deck_name = ctx.get("deck_name", "") if ctx else self.var_active_deck.get()
         pfx = self._ctx_prefix(ctx)
-        self.log(f"{pfx}>>> 执行【选卡组({deck_name}) & 开战/准备】...")
-        for step in deck.get("enter_clicks", []):
+        steps = deck.get("enter_clicks", [])
+        self.log(f"{pfx}>>> 执行【选卡组({deck_name}) & 开战/准备】{'(⚡极速)' if turbo else ''}...")
+        for idx_s, step in enumerate(steps):
             if not self._is_active(token):
                 return
             if step.get("page_tpl") and step.get("page_bar_rect"):
                 if not self._ensure_deck_page_for_step(step, hwnd, token=token, ctx=ctx):
                     return
-            bg_click(hwnd, step["x"], step["y"])
+            if turbo:
+                bg_click_turbo(hwnd, step["x"], step["y"])
+            else:
+                bg_click(hwnd, step["x"], step["y"])
             self.log(f"  {pfx}[进图] 后台点击 {step['name']} ({step['x']}, {step['y']})")
-            self._sleep_interruptible(float(step.get("delay", 0.8)), token)
+            raw_dl = float(step.get("delay", 0.8))
+            if turbo:
+                dl = 0.06 if (idx_s == len(steps) - 1) else min(raw_dl, 0.14)
+            else:
+                dl = raw_dl
+            self._sleep_interruptible(dl, token)
 
     def _sleep_interruptible(self, seconds: float, token=None):
-        end_t = time.time() + max(0.0, seconds)
-        while time.time() < end_t:
+        sec = max(0.0, float(seconds))
+        if sec <= 0.0:
+            return
+        end_t = time.perf_counter() + sec
+        while True:
+            rem = end_t - time.perf_counter()
+            if rem <= 0.0:
+                return
             if token is not None:
                 if not self._is_active(token):
                     return
             elif not getattr(self, "_alive", True):
                 return
-            time.sleep(0.08)
+            time.sleep(min(0.06, rem))
 
     def _bg_glide_and_click(self, x: int, y: int, hwnd: int = 0):
         """带虚拟鼠标平滑移入与较长按住时间的点击（专门适配 Flash 角色放置与灵敏度高的控件）"""
@@ -11973,13 +12092,14 @@ class MeishiBotGUI:
             self._sleep_interruptible(after_s, token)
 
     def _wait_battle_and_place_hero(
-        self, tpl_hero: str, max_wait: float = 45.0, token=None, ctx=None, allow_reclick_enter: bool = True
+        self, tpl_hero: str, max_wait: float = 45.0, token=None, ctx=None, allow_reclick_enter: bool = True, turbo: bool = False
     ) -> bool:
         """
         点完【开始】或【继续战斗】后，抗网卡等待战斗加载与【请放置您的角色】真正出现：
         - 实时追踪 Flash 渲染层 HWND 切换（防止切窗后死盯旧句柄）；
         - 若网卡吞掉了【开始】点击（≥4.5s 仍停在选卡房间），自动补点【开始】（最多 3 次）；
         - 若加载中途弹出掉线/断开提示，立刻中止返回 False 交给主循环重登，绝不死等 45s；
+        - turbo=True（极速连刷第2轮起）：零起步死等 + 50ms 局部 ROI 缓存秒检 + 1 次快点落位与 0.12s ROI 确认；
         - 超时前核验顶栏卡槽图标：未真进战斗绝不兜底放角色、绝不抢跑下一步！
         返回 True 表示确认已进入战斗；False 表示未进入战斗需交回主循环处理。
         """
@@ -11990,12 +12110,16 @@ class MeishiBotGUI:
         cur_deck_name = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
         thresh = float(self.config.get("template_threshold", 0.84))
         tpl_select = self._resolve_template("stage_select.png", cur_deck_name)
+        roi_cache = ctx.setdefault("tpl_roi_cache", {}) if isinstance(ctx, dict) else {}
         has_tpl = os.path.exists(tpl_hero)
         if not has_tpl:
-            self._exec_place_hero(wait=True, wait_after=True, token=token, ctx=ctx)
+            self._exec_place_hero(wait=(not turbo), wait_after=True, token=token, ctx=ctx)
             return True
 
-        self.log(f"{pfx}>>> 正在等待地图加载并监测【请放置您的角色】弹出（初次加载较慢也会耐心等待，最长 {int(max_wait)}s）...")
+        self.log(
+            f"{pfx}>>> {'⚡极速监测' if turbo else '正在等待地图加载并监测'}【请放置您的角色】弹出"
+            f"（{'局部ROI高频轮询' if turbo else '初次加载较慢也会耐心等待'}，最长 {int(max_wait)}s）..."
+        )
         t_start = time.time()
         deadline = t_start + max_wait
         best_h_seen = 0.0
@@ -12004,11 +12128,13 @@ class MeishiBotGUI:
         last_reclick_ts = t_start
         last_disc_chk = t_start
         reclick_cnt = 0
+        poll_idx = 0
 
-        # 先等 0.8s 让房间界面切走
-        self._sleep_interruptible(0.8, token)
+        # 常规模式先等 0.8s 让房间界面切走；极速模式仅等 0.06s 立刻高频盯屏！
+        self._sleep_interruptible(0.06 if turbo else 0.8, token)
         while self._is_active(token) and time.time() < deadline:
             now_t = time.time()
+            poll_idx += 1
             # 1) 实时追踪渲染层 HWND（Flash 进图/重连时常切换 Chrome_RenderWidgetHostHWND！）
             if (not hwnd or not user32.IsWindow(hwnd)) or (now_t - last_hwnd_chk >= 2.0):
                 last_hwnd_chk = now_t
@@ -12025,15 +12151,53 @@ class MeishiBotGUI:
                             self.hwnd = cand_h
                         self.log(f"{pfx}🔗 等待进图期间检测到新游戏渲染窗口 (HWND:{cand_h})，已自动切跟！")
 
-            sc_now = cap.capture_full(hwnd) if (hwnd and user32.IsWindow(hwnd)) else None
-            if sc_now is not None:
-                ok_h, _, _, sc_h = match_template_numpy(sc_now, tpl_hero, 0.58)
-                if sc_h > best_h_seen:
-                    best_h_seen = sc_h
-                if ok_h:
+            if turbo:
+                force_f = (tpl_hero not in roi_cache) or (poll_idx % 12 == 0)
+                ok_h, _, _, sc_h = (
+                    match_template_roi_cached(cap, hwnd, tpl_hero, 0.58, roi_cache, force_full=force_f)
+                    if (hwnd and user32.IsWindow(hwnd))
+                    else (False, 0, 0, 0.0)
+                )
+                sc_now = None
+            else:
+                sc_now = cap.capture_full(hwnd) if (hwnd and user32.IsWindow(hwnd)) else None
+                if sc_now is not None:
+                    ok_h, bx_h, by_h, sc_h = match_template_numpy(sc_now, tpl_hero, 0.58)
+                    if ok_h and isinstance(roi_cache, dict):
+                        try:
+                            with Image.open(tpl_hero) as ti_h:
+                                tw_h, th_h = ti_h.size
+                            roi_cache[tpl_hero] = (
+                                max(0, bx_h - tw_h // 2 - 44),
+                                max(0, by_h - th_h // 2 - 44),
+                                min(sc_now.width, bx_h + tw_h // 2 + 44),
+                                min(sc_now.height, by_h + th_h // 2 + 44),
+                            )
+                        except Exception:
+                            pass
+                else:
+                    ok_h, sc_h = False, 0.0
+
+            if sc_h > best_h_seen:
+                best_h_seen = sc_h
+            if ok_h:
+                if not self._is_active(token):
+                    return False
+                self.log(f"{pfx}🎯 捕捉到【请放置您的角色】(匹配度={sc_h:.2f})，立刻放置角色！")
+                if turbo:
+                    hero = self._ctx_deck(ctx).get("hero", {})
+                    hx, hy = int(hero.get("x", 960)), int(hero.get("y", 660))
+                    bg_click_fast(hwnd, hx, hy)
+                    self.log(f"  {pfx}[极速放角色] 点击角色落点 ({hx}, {hy})")
+                    self._sleep_interruptible(0.12, token)
                     if not self._is_active(token):
                         return False
-                    self.log(f"{pfx}🎯 捕捉到【请放置您的角色】(匹配度={sc_h:.2f})，立刻放置角色！")
+                    still_there, _, _, _ = match_template_roi_cached(cap, hwnd, tpl_hero, 0.58, roi_cache, force_full=False)
+                    if still_there and self._is_active(token):
+                        self.log(f"  {pfx}[放角色] 提示仍在，自动补点确认落位...")
+                        self._bg_glide_and_click(hx, hy, hwnd=hwnd)
+                        self._sleep_interruptible(0.10, token)
+                else:
                     self._sleep_interruptible(0.25, token)
                     self._exec_place_hero(wait=False, wait_after=False, token=token, ctx=ctx)
                     # 二次确认：若 0.35s 后【请放置您的角色】提示仍在，补点一次确保 100% 落位！
@@ -12048,19 +12212,23 @@ class MeishiBotGUI:
                             hx, hy = int(hero.get("x", 960)), int(hero.get("y", 660))
                             self.log(f"  {pfx}[放角色] 提示仍在，自动补点确认落位...")
                             self._bg_glide_and_click(hx, hy, hwnd=hwnd)
-                    after_s = float(self._ctx_deck(ctx).get("hero", {}).get("wait_after", 4.0))
-                    if after_s > 0 and self._is_active(token):
-                        self.log(f"{pfx}>>> 角色已稳妥放置，等待开局倒计时/动画 {after_s:.1f}s 后开始放卡...")
-                        self._sleep_interruptible(after_s, token)
-                    return True
+                after_s = float(self._ctx_deck(ctx).get("hero", {}).get("wait_after", 4.0))
+                if after_s > 0 and self._is_active(token):
+                    self.log(f"{pfx}>>> 角色已稳妥放置，等待开局倒计时/动画 {after_s:.1f}s 后开始放卡...")
+                    self._sleep_interruptible(after_s, token)
+                return True
 
-                # 2) 网卡吞点击自愈：点完【开始】超过 4.5s 仍停在选卡房间 -> 自动补点【开始】（最多 3 次）
-                if (
-                    allow_reclick_enter
-                    and reclick_cnt < 3
-                    and (now_t - last_reclick_ts >= 5.0)
-                    and os.path.exists(tpl_select)
-                ):
+            # 2) 网卡吞点击自愈：点完【开始】超过 4.5s（极速 3.5s）仍停在选卡房间 -> 自动补点【开始】（最多 3 次）
+            reclick_gap = 3.5 if turbo else 5.0
+            if (
+                allow_reclick_enter
+                and reclick_cnt < 3
+                and (now_t - last_reclick_ts >= reclick_gap)
+                and os.path.exists(tpl_select)
+            ):
+                if sc_now is None and hwnd and user32.IsWindow(hwnd):
+                    sc_now = cap.capture_full(hwnd)
+                if sc_now is not None:
                     still_room, _, _, sc_rm = match_template_numpy(sc_now, tpl_select, thresh)
                     if still_room and self._is_active(token):
                         reclick_cnt += 1
@@ -12070,13 +12238,16 @@ class MeishiBotGUI:
                             f"{pfx}⚠ 网卡导致【开始】未生效（仍停在房间，匹配度={sc_rm:.2f}），"
                             f"第 {reclick_cnt}/3 次自动补点开战！"
                         )
-                        self._exec_enter_sequence(token=token, ctx=ctx)
-                        self._sleep_interruptible(1.2, token)
+                        self._exec_enter_sequence(token=token, ctx=ctx, turbo=turbo)
+                        self._sleep_interruptible(0.25 if turbo else 1.2, token)
                         continue
 
-                # 3) 加载中途掉线快检：每 10s 抽检一次掉线弹窗，若已断开立刻退出等待让主循环重登！
-                if now_t - last_disc_chk >= 10.0:
-                    last_disc_chk = now_t
+            # 3) 加载中途掉线快检：每 10s 抽检一次掉线弹窗，若已断开立刻退出等待让主循环重登！
+            if now_t - last_disc_chk >= 10.0:
+                last_disc_chk = now_t
+                if sc_now is None and hwnd and user32.IsWindow(hwnd):
+                    sc_now = cap.capture_full(hwnd)
+                if sc_now is not None:
                     is_disc_w, disc_w_reason = self._detect_disconnect_popup(
                         sc_now, cur_deck_name=cur_deck_name, allow_ocr=True
                     )
@@ -12087,7 +12258,7 @@ class MeishiBotGUI:
             if now_t - last_wait_log >= 5.0:
                 last_wait_log = now_t
                 self.log(f"{pfx}⏳ 仍在等待进图/【请放置您的角色】出现...（当前最高匹配={best_h_seen:.2f}）")
-            self._sleep_interruptible(0.20, token)
+            self._sleep_interruptible(0.05 if turbo else 0.20, token)
 
         if not self._is_active(token):
             return False
@@ -12460,7 +12631,7 @@ class MeishiBotGUI:
         self.log(f"  {pfx}✅ [铲除卡片] 【{cname}】({cx},{cy}) -> ({gx},{gy}) {extra_note}".rstrip())
         return "ok"
 
-    def _exec_single_placement(self, step: dict, verify: bool = False, screen_before: Image.Image = None, ctx=None, fast: bool = False):
+    def _exec_single_placement(self, step: dict, verify: bool = False, screen_before: Image.Image = None, ctx=None, fast: bool = False, turbo: bool = False):
         """
         【抗火球干扰 + 安全回点卡槽验亮法】：
         返回状态码:
@@ -12545,9 +12716,14 @@ class MeishiBotGUI:
                 return "anchor_miss"
 
         # 1. 点击卡槽拿卡 -> 点击场地放卡
-        bg_click_fast(hwnd, cx, cy)
-        time.sleep(0.048 if fast else 0.065)
-        bg_click_fast(hwnd, gx, gy)
+        if turbo and not verify:
+            bg_click_turbo(hwnd, cx, cy)
+            time.sleep(0.032)
+            bg_click_turbo(hwnd, gx, gy)
+        else:
+            bg_click_fast(hwnd, cx, cy)
+            time.sleep(0.048 if (fast or turbo) else 0.065)
+            bg_click_fast(hwnd, gx, gy)
 
         if not verify:
             self.log(f"  {pfx}[放卡] 选【{cname}】({cx},{cy}) -> 放 ({gx},{gy})")
@@ -13065,7 +13241,9 @@ class MeishiBotGUI:
                 raw_x, raw_y = int(step.get("x", 0)), int(step.get("y", 0))
                 gx, gy = self._scale_xy_by_ref_vp(raw_x, raw_y, step.get("ref_vp"), hwnd, cap, vp_cache=vp_cache)
                 need_trans_wait = (i < len(steps) - 1) and (gx > 0 or gy > 0) and (not step.get("no_trans_wait", False))
-                t_before = _nav_thumb(hwnd) if need_trans_wait else None
+                t_before = _nav_thumb(hwnd) if (need_trans_wait or i == len(steps) - 1) else None
+                if i == len(steps) - 1 and isinstance(ctx, dict):
+                    ctx["_last_nav_pre_thumb"] = t_before
                 if gx > 0 or gy > 0:
                     bg_click(hwnd, gx, gy)
                     self.log(f"{pfx}🧭 [{label or '导航'}] ({i+1}/{len(steps)}) 点击【{sname}】({gx}, {gy})")
@@ -13258,12 +13436,187 @@ class MeishiBotGUI:
             return True
         return False
 
+    def _get_stage_cache_acc_key(self, acc=None, ctx=None) -> str:
+        if isinstance(acc, dict) and acc.get("id"):
+            return str(acc.get("id"))
+        if isinstance(ctx, dict):
+            if ctx.get("acc_id"):
+                return str(ctx.get("acc_id"))
+            if isinstance(ctx.get("acc"), dict) and ctx["acc"].get("id"):
+                return str(ctx["acc"]["id"])
+        aid = str(self.config.get("active_account_id", "") or "")
+        return aid or "__default__"
+
+    def _reset_loaded_stages_for_account(self, acc=None, ctx=None):
+        """重登/重启浏览器时清空本账号本次登录已缓存的关卡记录，确保重登后首次打开关卡自动耐心等加载。"""
+        k = self._get_stage_cache_acc_key(acc=acc, ctx=ctx)
+        if not hasattr(self, "_account_loaded_stages") or self._account_loaded_stages is None:
+            self._account_loaded_stages = {}
+        with self._team_lock:
+            self._account_loaded_stages[k] = set()
+
+    def _is_stage_first_load(self, stage_key: str, ctx=None) -> bool:
+        sk = str(stage_key or "").strip()
+        if not sk:
+            return True
+        k = self._get_stage_cache_acc_key(ctx=ctx)
+        if not hasattr(self, "_account_loaded_stages") or self._account_loaded_stages is None:
+            self._account_loaded_stages = {}
+        with self._team_lock:
+            return sk not in self._account_loaded_stages.get(k, set())
+
+    def _mark_stage_loaded(self, stage_key: str, ctx=None):
+        sk = str(stage_key or "").strip()
+        if not sk:
+            return
+        k = self._get_stage_cache_acc_key(ctx=ctx)
+        if not hasattr(self, "_account_loaded_stages") or self._account_loaded_stages is None:
+            self._account_loaded_stages = {}
+        with self._team_lock:
+            self._account_loaded_stages.setdefault(k, set()).add(sk)
+
+    @classmethod
+    def _detect_stage_loading_screen(cls, screen: Image.Image, allow_ocr: bool = True):
+        """
+        检测 Flash 首次打开关卡/魔塔时是否正处于资源加载进度条或黑屏过渡态：
+        1) 0.5ms 中央像素方差检测（纯黑/纯色过渡帧 std < 16.0）；
+        2) 可选中央至中下部区域轻量 OCR（避开左上角经验条百分比），命中【正在加载/加载中/资源加载/请稍候/loading】等即判定正在加载。
+        返回 (is_loading: bool, hit_reason: str)。
+        """
+        if screen is None:
+            return False, ""
+        sw, sh = screen.size
+        if sw < 400 or sh < 300:
+            return False, ""
+        try:
+            mid_g = screen.crop((int(sw * 0.25), int(sh * 0.25), int(sw * 0.75), int(sh * 0.75))).convert("L").resize(
+                (64, 36), Image.Resampling.BILINEAR
+            )
+            if float(np.std(np.asarray(mid_g, dtype=np.float32))) < 12.0:
+                return True, "黑屏/过渡加载中"
+        except Exception:
+            pass
+        if not allow_ocr:
+            return False, ""
+        try:
+            c = screen.crop((int(sw * 0.18), int(sh * 0.22), int(sw * 0.82), int(sh * 0.88)))
+            if c.width < 520:
+                scale = max(2, int(round(560.0 / max(1, c.width))))
+                c = c.resize((c.width * scale, c.height * scale), Image.Resampling.LANCZOS)
+            txt = re.sub(r"\s+", "", ocr_read_text_winrt(c, timeout=2.2))
+            if not txt:
+                return False, ""
+            txt_low = txt.lower()
+            for kw in ("正在加载", "加载中", "资源加载", "加载资源", "努力加载", "场景加载", "地图加载", "正在进入", "请稍候", "请稍等", "loading"):
+                if kw in txt_low:
+                    return True, kw
+            if ("加载" in txt or "读取" in txt) and ("%" in txt):
+                return True, "加载进度%"
+        except Exception:
+            pass
+        return False, ""
+
+    def _wait_first_stage_entry_ready(
+        self,
+        stage_obj: dict,
+        hwnd: int,
+        cap,
+        pre_click_thumb=None,
+        max_wait: float = 20.0,
+        token=None,
+        ctx=None,
+    ) -> bool:
+        """
+        针对魔塔蛋糕等无房间【开始】按钮的入口：仅在每次重登/启动后的【第 1 次打开】时动态等待 Flash 资源加载完成，
+        一旦加载条消失且界面稳定立刻放行（已缓存时仅 ~0.4s，加载慢时自动等至最多 20s，绝不提前把【仅首轮】步骤点在加载条上）！
+        """
+        if not hwnd or not user32.IsWindow(hwnd) or not self._is_active(token):
+            return False
+        pfx = self._ctx_prefix(ctx)
+        st_name = stage_obj.get("name", "关卡") if isinstance(stage_obj, dict) else "关卡"
+        cur_deck_name = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
+
+        def _thumb(im):
+            try:
+                return np.asarray(im.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
+            except Exception:
+                return None
+
+        t0 = time.time()
+        deadline = t0 + max(2.0, float(max_wait))
+        last_ocr_ts = 0.0
+        last_disc_ts = t0
+        saw_loading = False
+        logged_wait = False
+        prev_thumb = None
+        stable_hits = 0
+
+        while self._is_active(token) and time.time() < deadline:
+            now_t = time.time()
+            scr = cap.capture_full(hwnd)
+            if scr is None:
+                self._sleep_interruptible(0.35, token)
+                continue
+
+            cur_thumb = _thumb(scr)
+            do_ocr = (now_t - last_ocr_ts >= 1.0)
+            if do_ocr:
+                last_ocr_ts = now_t
+            is_ld, ld_kw = self._detect_stage_loading_screen(scr, allow_ocr=do_ocr)
+            if is_ld:
+                saw_loading = True
+                stable_hits = 0
+                prev_thumb = cur_thumb
+                if not logged_wait:
+                    logged_wait = True
+                    self.log(f"{pfx}⏳ 首次打开【{st_name}】正在加载资源（{ld_kw}），自动等待加载完成后再继续（最长 {int(max_wait)}s）...")
+                self._sleep_interruptible(0.4, token)
+                continue
+
+            # 若加载中途疑似掉线，每 5s 抽检一次掉线弹窗，绝不死等 20s！
+            if (now_t - last_disc_ts >= 5.0) and self.config.get("auto_reopen_on_disconnect", True):
+                last_disc_ts = now_t
+                is_d, d_r = self._detect_disconnect_popup(scr, cur_deck_name=cur_deck_name, allow_ocr=True)
+                if is_d:
+                    self.log(f"{pfx}🔌 首次打开【{st_name}】等待加载时检测到掉线（{d_r}），立刻转入自动重开重登！")
+                    if isinstance(ctx, dict):
+                        ctx["nav_disconnect_reason"] = d_r
+                    return False
+
+            # 若刚点完还在岛屿原画面纹丝未动（网络延迟尚未弹出加载条），先最多等 2.5s 看是否跳走
+            still_same_as_pre = (
+                pre_click_thumb is not None
+                and cur_thumb is not None
+                and float(np.mean(np.abs(cur_thumb - pre_click_thumb))) < 3.0
+            )
+            if still_same_as_pre and (now_t - t0 < 2.5):
+                stable_hits = 0
+                prev_thumb = cur_thumb
+                self._sleep_interruptible(0.35, token)
+                continue
+
+            # 画面已非加载态：检查连续两帧稳定（0.35s 间隔差 < 3.5）即立刻放行！
+            if prev_thumb is not None and cur_thumb is not None:
+                if float(np.mean(np.abs(cur_thumb - prev_thumb))) < 3.5:
+                    stable_hits += 1
+                    if stable_hits >= (2 if saw_loading else 1):
+                        if saw_loading:
+                            self.log(f"{pfx}✅ 首次打开【{st_name}】加载完成（耗时 {now_t - t0:.1f}s），立刻执行后续步骤！")
+                        return True
+                else:
+                    stable_hits = 0
+            prev_thumb = cur_thumb
+            self._sleep_interruptible(0.35, token)
+        return True
+
     def _navigate_to_stage(self, stage_obj: dict, role: str = "solo", token=None, ctx=None, skip_pre_disc_check: bool = False) -> bool:
-        """执行指定关卡的自动寻找与进入流程，并等待房间界面就绪"""
+        """执行指定关卡的自动寻找与进入流程，并等待房间界面就绪（每次重登首进自动放宽动态等待，后续秒过）"""
         if not stage_obj:
             return False
         pfx = self._ctx_prefix(ctx)
         st_label = f"[{stage_obj.get('category', '')}] {stage_obj.get('name', '')}"
+        st_key = str(stage_obj.get("id") or stage_obj.get("name") or "")
+        is_first_load = self._is_stage_first_load(st_key, ctx=ctx)
         route = self._build_stage_nav_route(stage_obj, role=role)
         if not route:
             self.log(f"{pfx}⚠ 关卡【{st_label}】尚未配置进关路线或识字关键词，请先在【4.关卡计划】中录制！")
@@ -13287,36 +13640,74 @@ class MeishiBotGUI:
                     self._dismiss_home_notice_popup(hwnd0, screen=scr0, token=token, ctx=ctx)
         if not self._is_active(token):
             return False
+        if isinstance(ctx, dict):
+            ctx.pop("_last_nav_pre_thumb", None)
         self.log(f"{pfx}🧭 开始自动寻找并进入关卡【{st_label}】({len(route)} 步)...")
         ok = self._exec_nav_steps(route, label=f"进关:{stage_obj.get('name', '')}", token=token, ctx=ctx)
         if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
             return False
-        # 进入后最多等 6 秒确认已到达房间（识别到开始/准备按钮即提前放行）
         hwnd = self._ctx_hwnd(ctx)
         cap = self._ctx_cap(ctx)
+        # 魔塔蛋糕等直接进选层/无房间【开始】按钮的入口：
+        # 每次重登/启动后的【第 1 次打开】自动检测资源加载完成再放行；后续已有缓存直接秒过！
+        if stage_obj.get("no_room_wait", False):
+            pre_thumb = ctx.pop("_last_nav_pre_thumb", None) if isinstance(ctx, dict) else None
+            if is_first_load and self._is_active(token):
+                ready_ok = self._wait_first_stage_entry_ready(
+                    stage_obj, hwnd, cap, pre_click_thumb=pre_thumb, max_wait=20.0, token=token, ctx=ctx
+                )
+                if isinstance(ctx, dict) and ctx.get("nav_disconnect_reason"):
+                    return False
+                if not ready_ok:
+                    return False
+            if self._is_active(token):
+                self._mark_stage_loaded(st_key, ctx=ctx)
+            self.log(f"{pfx}✅ 已自动进入【{st_label}】入口界面！")
+            return ok
+        # 进入后确认已到达房间（识别到开始/准备按钮即提前秒放行）：
+        # 每次重登/启动后的【第 1 次打开】放宽等待上限至 20 秒适配初次加载，后续已有缓存保持 6 秒极速！
         cur_deck_name = ctx.get("deck_name") if (ctx and ctx.get("deck_name")) else self.var_active_deck.get()
         thresh = float(self.config.get("template_threshold", 0.84))
         tpl_sel = self._resolve_template("stage_select.png", cur_deck_name)
         tpl_rdy = self._resolve_template("stage_ready.png", cur_deck_name)
         has_room_tpl = (role == "member" and os.path.exists(tpl_rdy)) or os.path.exists(tpl_sel)
-        deadline = time.time() + 6.0
+        room_wait_sec = 20.0 if is_first_load else 6.0
+        t_nav_wait0 = time.time()
+        deadline = t_nav_wait0 + room_wait_sec
+        last_disc_nav_ts = t_nav_wait0
+        logged_first_slow = False
         last_scr_nav = None
         while self._is_active(token) and time.time() < deadline:
+            now_nw = time.time()
             scr = cap.capture_full(hwnd)
             if scr is not None:
                 last_scr_nav = scr
                 if role == "member" and os.path.exists(tpl_rdy):
                     f_r, _, _, _ = match_template_numpy(scr, tpl_rdy, thresh)
                     if f_r:
+                        self._mark_stage_loaded(st_key, ctx=ctx)
                         self.log(f"{pfx}✅ 已成功进入关卡【{st_label}】房间（检测到准备按钮）！")
                         return True
                 if os.path.exists(tpl_sel):
                     f_s, _, _, _ = match_template_numpy(scr, tpl_sel, thresh)
                     if f_s:
+                        self._mark_stage_loaded(st_key, ctx=ctx)
                         self.log(f"{pfx}✅ 已成功进入关卡【{st_label}】房间（检测到开战按钮）！")
                         return True
+                if is_first_load and (now_nw - t_nav_wait0 >= 5.0):
+                    if not logged_first_slow:
+                        logged_first_slow = True
+                        self.log(f"{pfx}⏳ 首次打开关卡【{st_label}】可能正在加载资源，耐心等待房间出现（最长 {int(room_wait_sec)}s）...")
+                    if (now_nw - last_disc_nav_ts >= 6.0) and self.config.get("auto_reopen_on_disconnect", True):
+                        last_disc_nav_ts = now_nw
+                        is_d_mid, d_r_mid = self._detect_disconnect_popup(scr, cur_deck_name=cur_deck_name, allow_ocr=True)
+                        if is_d_mid:
+                            self.log(f"{pfx}🔌 首次进关等待期间检测到掉线（{d_r_mid}），立刻转入自动重开重登！")
+                            if isinstance(ctx, dict):
+                                ctx["nav_disconnect_reason"] = d_r_mid
+                            return False
             self._sleep_interruptible(0.4, token)
-        # 6 秒仍未见到房间按钮时，立刻排查一次是否刚在进关途中被顶号/掉线，命中则立刻转重登绝不空等！
+        # 超时仍未见到房间按钮时，立刻排查一次是否刚在进关途中被顶号/掉线，命中则立刻转重登绝不空等！
         if self._is_active(token) and self.config.get("auto_reopen_on_disconnect", True):
             scr_chk_end = cap.capture_full(hwnd) or last_scr_nav
             if scr_chk_end is not None:
@@ -13326,6 +13717,8 @@ class MeishiBotGUI:
                     if isinstance(ctx, dict):
                         ctx["nav_disconnect_reason"] = d_r_end
                     return False
+        if not has_room_tpl and ok and self._is_active(token):
+            self._mark_stage_loaded(st_key, ctx=ctx)
         return (False if has_room_tpl else ok)
 
     def _get_plan_owner_for_ctx(self, ctx=None):
@@ -14428,6 +14821,11 @@ class MeishiBotGUI:
         has_entered_battle = False
         prof_battle_start_mono = None
         prof_last_reenter_ts = 0.0
+        prof_reenter_done_first = False
+        prof_cached_fire_roi = None
+        prof_fast_reenter_pending = False
+        if isinstance(ctx, dict):
+            ctx.setdefault("tpl_roi_cache", {})
         actively_placing = False
         battle_fire_locked = False
         last_auto_fire_try_ts = 0.0
@@ -14448,12 +14846,19 @@ class MeishiBotGUI:
                 ctx["anchor_state"] = {}
                 ctx["last_cd_info"] = ""
 
-        def _try_lock_battle_fire(screen_img=None):
-            nonlocal battle_fire_locked, last_auto_fire_try_ts
+        def _try_lock_battle_fire(screen_img=None, allow_turbo_reuse: bool = False):
+            nonlocal battle_fire_locked, last_auto_fire_try_ts, prof_cached_fire_roi
             last_auto_fire_try_ts = time.perf_counter()
+            if allow_turbo_reuse and prof_cached_fire_roi and isinstance(ctx, dict):
+                ctx["auto_fire_roi"] = list(prof_cached_fire_roi)
+                if self._read_fire_fast(ctx=ctx) is not None:
+                    battle_fire_locked = True
+                    return True
+                ctx["auto_fire_roi"] = None
             roi, _ = self._auto_lock_fire_roi_for_battle(ctx=ctx, screen=screen_img, save_to_deck=True)
             if roi is not None:
                 battle_fire_locked = True
+                prof_cached_fire_roi = list(roi)
                 return True
             return False
 
@@ -14633,6 +15038,11 @@ class MeishiBotGUI:
                             repair_state.clear()
                             _reset_battle_fire_lock()
                             has_entered_battle = False
+                            prof_reenter_done_first = False
+                            prof_cached_fire_roi = None
+                            prof_fast_reenter_pending = False
+                            if isinstance(ctx, dict):
+                                ctx["tpl_roi_cache"] = {}
                             last_stage_scan_ts = 0.0
                             # 换关完成，重新从新关卡进入时刻开始计时，不把退房/找关耗时混入新关卡首局
                             with self._team_lock:
@@ -14679,6 +15089,11 @@ class MeishiBotGUI:
                             repair_state.clear()
                             _reset_battle_fire_lock()
                             has_entered_battle = False
+                            prof_reenter_done_first = False
+                            prof_cached_fire_roi = None
+                            prof_fast_reenter_pending = False
+                            if isinstance(ctx, dict):
+                                ctx["tpl_roi_cache"] = {}
                             last_stage_scan_ts = 0.0
                             # 换关完成，重新从新关卡进入时刻开始计时，不把退房/找关耗时混入新关卡首局
                             with self._team_lock:
@@ -14719,25 +15134,86 @@ class MeishiBotGUI:
                     active_steps = [p for p in cur_deck.get("placements", []) if p.get("enabled", True)]
                     prof_cfg = cur_deck.get("proficiency") or {}
                     prof_enabled = bool(prof_cfg.get("enabled", False))
+                    prof_turbo = bool(prof_enabled and prof_cfg.get("turbo_mode", False))
+                    prof_turbo_round2 = bool(prof_turbo and prof_reenter_done_first)
                     prof_max_sec = max(1.5, float(prof_cfg.get("max_battle_sec", 8.0) or 8.0))
                     prof_done_wait = max(0.05, float(prof_cfg.get("done_wait_sec", 0.35) or 0.35))
                     loop_mode = False if prof_enabled else bool(opts.get("loop_placements", False))
 
                     def _do_prof_fast_exit(reason_txt: str) -> bool:
-                        """刷熟练度模式：立刻点击【退出 → 确认】退回选层，计入一轮并检查是否达目标停机。返回 True 表示已达目标应结束主循环。"""
-                        nonlocal place_idx, first_pass_done, has_entered_battle, prof_battle_start_mono, last_stage_scan_ts, prof_last_reenter_ts
+                        """
+                        刷熟练度模式闭环快退：
+                        1) 依次点击【退出 → 确认】；
+                        2) 点击确认后 0.75s 内轮询复检火苗/顶栏卡槽是否真正离场；
+                        3) 若因 Flash 吞点击或粘卡导致仍在战斗内，不等满 1.8s 立刻先清粘卡并急速补点【退出 → 确认】（最多 3 次），
+                           彻底杜绝“假退出后又在同一局白刷第 2 遍导致超 10 秒扣魔塔次数”！
+                        4) 开启⚡极速连刷时：退出→确认间隔压缩至 ≤0.22s，每 70ms 极速复检离场，确认离场后 0.18s 立即衔接下一轮！
+                        返回 True 表示已达目标应结束主循环。
+                        """
+                        nonlocal place_idx, first_pass_done, has_entered_battle, prof_battle_start_mono, last_stage_scan_ts, prof_last_reenter_ts, prof_reenter_done_first, last_disconnect_ocr_ts, prof_fast_reenter_pending
                         ex_steps = prof_cfg.get("exit_clicks") or []
                         elap = (time.perf_counter() - prof_battle_start_mono) if prof_battle_start_mono is not None else 0.0
-                        self.log(f"{pfx}🎓 [刷熟练度快退] {reason_txt}（本局开局耗时 {elap:.1f}s），立刻执行快退返回选层！")
+                        self.log(f"{pfx}🎓 [刷熟练度快退{'⚡' if prof_turbo else ''}] {reason_txt}（本局开局耗时 {elap:.1f}s），立刻执行快退返回选层！")
                         _set_prog("熟练度快退", f"🎓 刷熟练度快退中（{reason_txt}）...")
-                        for idx_ex, st_ex in enumerate(ex_steps, start=1):
+
+                        _ic_ex = [c for c in cur_deck.get("cards", []) if isinstance(c, dict) and c.get("icon") and "铲" not in c.get("name", "")]
+
+                        def _still_in_battle_now():
+                            if self._read_fire_fast(ctx=ctx) is not None:
+                                return True
+                            if _ic_ex and self._is_battle_card_bar_visible(_ic_ex[0], ctx=ctx):
+                                return True
+                            return False
+
+                        exited_confirmed = False
+                        last_settle_s = 1.2
+                        for ex_try in range(3):
                             if not self._is_active(my_token):
                                 return True
-                            ex_x, ex_y = int(st_ex.get("x", 0)), int(st_ex.get("y", 0))
-                            if ex_x > 0 or ex_y > 0:
-                                bg_click(hwnd, ex_x, ex_y)
-                                self.log(f"  {pfx}[快退] ({idx_ex}/{len(ex_steps)}) 点击【{st_ex.get('name', '退出')}】({ex_x}, {ex_y})")
-                            self._sleep_interruptible(max(0.05, float(st_ex.get("delay", 0.6) or 0.6)), my_token)
+                            if ex_try > 0:
+                                elap_r = (time.perf_counter() - prof_battle_start_mono) if prof_battle_start_mono is not None else 0.0
+                                self.log(f"{pfx}⚠ [快退复检] 检测到仍在战斗内（已耗时 {elap_r:.1f}s），立刻急速补点【退出 → 确认】(第 {ex_try+1}/3 次) 防超时扣次数！")
+                                # 兜底释放可能粘在鼠标上的卡片（左键回点最后一张卡槽防挡退出点击）
+                                if active_steps:
+                                    last_c = self._ctx_card(active_steps[min(place_idx, len(active_steps) - 1)].get("card_name", ""), ctx)
+                                    if last_c and "x" in last_c and "y" in last_c:
+                                        bg_click_turbo(hwnd, int(last_c["x"]), int(last_c["y"])) if prof_turbo else bg_click_fast(hwnd, int(last_c["x"]), int(last_c["y"]))
+                                        time.sleep(0.03 if prof_turbo else 0.05)
+
+                            for idx_ex, st_ex in enumerate(ex_steps, start=1):
+                                if not self._is_active(my_token):
+                                    return True
+                                ex_x, ex_y = int(st_ex.get("x", 0)), int(st_ex.get("y", 0))
+                                step_dl = max(0.05, float(st_ex.get("delay", 0.6) or 0.6))
+                                if ex_x > 0 or ex_y > 0:
+                                    if prof_turbo:
+                                        bg_click_turbo(hwnd, ex_x, ex_y)
+                                    else:
+                                        bg_click(hwnd, ex_x, ex_y)
+                                    self.log(f"  {pfx}[快退] ({idx_ex}/{len(ex_steps)}) 点击【{st_ex.get('name', '退出')}】({ex_x}, {ex_y})")
+                                if idx_ex < len(ex_steps):
+                                    # 极速模式压至 ≤0.22s，补退时也缩短等待抢在 10 秒前点出确认！
+                                    wait_ex = min(step_dl, 0.22) if prof_turbo else (min(step_dl, 0.55) if ex_try > 0 else step_dl)
+                                    self._sleep_interruptible(wait_ex, my_token)
+                                else:
+                                    last_settle_s = step_dl
+
+                            # 闭环复检：点完最后一步【确认】后最多 0.75s 内轮询是否真正离场（极速每 70ms，常规每 150ms）
+                            t_chk0 = time.perf_counter()
+                            poll_ex_s = 0.07 if prof_turbo else 0.15
+                            while self._is_active(my_token) and (time.perf_counter() - t_chk0) < 0.75:
+                                self._sleep_interruptible(poll_ex_s, my_token)
+                                if not _still_in_battle_now():
+                                    exited_confirmed = True
+                                    break
+                            if exited_confirmed:
+                                if prof_turbo:
+                                    rem_settle = min(0.18, max(0.08, last_settle_s - (time.perf_counter() - t_chk0)))
+                                else:
+                                    rem_settle = min(1.2, max(0.35, last_settle_s - (time.perf_counter() - t_chk0)))
+                                self._sleep_interruptible(rem_settle, my_token)
+                                break
+
                         if self._is_active(my_token):
                             self._park_cursor_left(ctx=ctx)
                         reached_goal = False
@@ -14749,8 +15225,15 @@ class MeishiBotGUI:
                         _reset_battle_fire_lock()
                         has_entered_battle = False
                         prof_battle_start_mono = None
+                        prof_reenter_done_first = True
                         last_stage_scan_ts = 0.0
                         prof_last_reenter_ts = 0.0
+                        # 刚确认从战斗正常快退回选层界面时，延后一次耗时 WinRT 掉线 OCR（模板快检仍立即运行），
+                        # 避免每轮回选层都白卡 2~4 秒再点重进；极速模式下直通下一轮选层重进！
+                        if exited_confirmed:
+                            last_disconnect_ocr_ts = time.perf_counter()
+                            if prof_turbo and (prof_cfg.get("reenter_clicks") or []):
+                                prof_fast_reenter_pending = True
                         return reached_goal
                     actively_placing = bool(active_steps and (not first_pass_done or loop_mode))
 
@@ -14767,16 +15250,28 @@ class MeishiBotGUI:
                     in_shovel_burst = bool(
                         ("铲" in cur_step_name) and (has_entered_battle or battle_fire_locked)
                     )
-                    scan_gap = 0.55 if in_repair_mode else (6.0 if in_shovel_burst else 1.8)
+                    in_prof_burst = bool(prof_enabled and has_entered_battle and actively_placing)
+                    scan_gap = (
+                        max(prof_max_sec + 2.0, 12.0)
+                        if in_prof_burst
+                        else (0.55 if in_repair_mode else (6.0 if in_shovel_burst else 1.8))
+                    )
                     need_stage_scan = (not actively_placing) or (now_mono - last_stage_scan_ts >= scan_gap)
                     if need_stage_scan:
                         last_stage_scan_ts = now_mono
-                        screen = cap.capture_full(hwnd)
+                        # 极速连刷直通快道：刚确认正常快退回选层时，跳过 6 项无关结算/翻牌模板全屏扫描，直冲下一步选层重进！
+                        _skip_non_reenter_scans = False
+                        if prof_fast_reenter_pending and prof_turbo and (not has_entered_battle) and (prof_cfg.get("reenter_clicks") or []):
+                            prof_fast_reenter_pending = False
+                            _skip_non_reenter_scans = True
+                            screen = None
+                        else:
+                            screen = cap.capture_full(hwnd)
                         if not self._is_active(my_token):
                             break
                         if screen is not None:
                             # -2. 掉线自动检测与重启重登（覆盖【账号在其他地点登录】【与服务器断开连接】等弹窗）：
-                            #     模板(stage_disconnect.png)每次 ~5ms 秒检；屏幕中央离线中文 OCR 仅在空闲/卡顿/未见火苗时每 12s 抽检，正常战斗 0 开销！
+                            #     模板(stage_disconnect.png)每次 ~5ms 秒检；屏幕中央离线中文 OCR 仅在空闲/卡顿/未见火苗时每 6s 抽检，正常战斗 0 开销！
                             if self.config.get("auto_reopen_on_disconnect", True):
                                 allow_disc_ocr = (
                                     (now_mono - last_disconnect_ocr_ts >= 6.0)
@@ -14809,6 +15304,12 @@ class MeishiBotGUI:
                                     repair_state.clear()
                                     _reset_battle_fire_lock()
                                     has_entered_battle = False
+                                    prof_battle_start_mono = None
+                                    prof_reenter_done_first = False
+                                    prof_cached_fire_roi = None
+                                    prof_fast_reenter_pending = False
+                                    if isinstance(ctx, dict):
+                                        ctx["tpl_roi_cache"] = {}
                                     last_stage_scan_ts = 0.0
                                     # 若重登回关途中再次被顶号或尚未成功进入房间，立刻允许下一轮秒检掉线，绝不憋 6 秒再查！
                                     if (isinstance(ctx, dict) and ctx.pop("nav_disconnect_reason", "")) or (not self._is_already_in_room_or_battle(ctx=ctx)):
@@ -15072,7 +15573,7 @@ class MeishiBotGUI:
 
                                     self.log(f"{pfx}检测到【选卡/房间界面】(匹配度={score:.2f})，自动选择当前卡组并开战！")
                                     _set_prog("开战进图")
-                                    self._exec_enter_sequence(token=my_token, ctx=ctx)
+                                    self._exec_enter_sequence(token=my_token, ctx=ctx, turbo=prof_turbo_round2)
                                     place_idx = 0
                                     first_pass_done = False
                                     repair_state.clear()
@@ -15081,80 +15582,185 @@ class MeishiBotGUI:
                                     h_cfg = cur_deck.get("hero", {})
                                     if h_cfg.get("enabled", False) and self._is_active(my_token):
                                         entered_ok = self._wait_battle_and_place_hero(
-                                            tpl_hero, max_wait=45.0, token=my_token, ctx=ctx, allow_reclick_enter=True
+                                            tpl_hero, max_wait=45.0, token=my_token, ctx=ctx, allow_reclick_enter=True, turbo=prof_turbo_round2
                                         )
                                         if entered_ok and self._is_active(my_token):
                                             has_entered_battle = True
                                             if prof_enabled and prof_battle_start_mono is None:
                                                 prof_battle_start_mono = time.perf_counter()
-                                            if _try_lock_battle_fire():
+                                            if _try_lock_battle_fire(allow_turbo_reuse=prof_turbo_round2):
                                                 last_stage_scan_ts = time.perf_counter()
                                     else:
-                                        self._sleep_interruptible(1.5, my_token)
+                                        self._sleep_interruptible(0.25 if prof_turbo_round2 else 1.5, my_token)
                                     continue
 
-                            # 3.5 刷卡片熟练度模式：退出回到【魔塔选层界面】后，自动点击录好的【选层重进】步骤开启下一轮！
-                            if (
-                                prof_enabled
-                                and (not has_entered_battle)
-                                and (prof_cfg.get("reenter_clicks") or [])
-                                and (time.perf_counter() - prof_last_reenter_ts >= 4.0)
-                                and self._is_active(my_token)
-                            ):
-                                # 先确认当前确实不在战斗内（防启动时已在局内却误点选层）
-                                _ic_p = [c for c in cur_deck.get("cards", []) if isinstance(c, dict) and c.get("icon") and "铲" not in c.get("name", "")]
-                                _in_bat_now = bool((not _ic_p or self._is_battle_card_bar_visible(_ic_p[0], ctx=ctx)) and (self._read_fire_fast(ctx=ctx) is not None))
-                                if _in_bat_now:
-                                    has_entered_battle = True
-                                    if prof_battle_start_mono is None:
-                                        prof_battle_start_mono = time.perf_counter()
-                                else:
-                                    prof_last_reenter_ts = time.perf_counter()
-                                    re_steps = prof_cfg.get("reenter_clicks") or []
-                                    self.log(f"{pfx}🔁 [刷熟练度重进] 从选层界面自动重进魔塔关卡（{len(re_steps)} 步）...")
-                                    _set_prog("选层重进", "🔁 正在从选层自动进入魔塔关卡...")
-                                    for idx_re, st_re in enumerate(re_steps, start=1):
-                                        if not self._is_active(my_token):
-                                            break
-                                        rx_re, ry_re = int(st_re.get("x", 0)), int(st_re.get("y", 0))
-                                        if rx_re > 0 or ry_re > 0:
-                                            bg_click(hwnd, rx_re, ry_re)
-                                            self.log(f"  {pfx}[重进] ({idx_re}/{len(re_steps)}) 点击【{st_re.get('name', '选层')}】({rx_re}, {ry_re})")
-                                        self._sleep_interruptible(max(0.05, float(st_re.get("delay", 1.2) or 1.2)), my_token)
+                        # 3.5 刷卡片熟练度模式：退出回到【魔塔选层界面】后，自动点击录好的【选层重进】步骤开启下一轮！
+                        if (
+                            (screen is not None or _skip_non_reenter_scans)
+                            and prof_enabled
+                            and (not has_entered_battle)
+                            and (prof_cfg.get("reenter_clicks") or [])
+                            and (time.perf_counter() - prof_last_reenter_ts >= (0.3 if prof_turbo_round2 else 4.0))
+                            and self._is_active(my_token)
+                        ):
+                            # 先确认当前确实不在战斗内（防启动时已在局内却误点选层）
+                            _ic_p = [c for c in cur_deck.get("cards", []) if isinstance(c, dict) and c.get("icon") and "铲" not in c.get("name", "")]
+                            _in_bat_now = (
+                                False
+                                if _skip_non_reenter_scans
+                                else bool((not _ic_p or self._is_battle_card_bar_visible(_ic_p[0], ctx=ctx)) and (self._read_fire_fast(ctx=ctx) is not None))
+                            )
+                            if _in_bat_now:
+                                has_entered_battle = True
+                                if prof_battle_start_mono is None:
+                                    prof_battle_start_mono = time.perf_counter()
+                            else:
+                                prof_last_reenter_ts = time.perf_counter()
+                                is_first_reenter = not prof_reenter_done_first
+                                use_re_turbo = bool(prof_turbo and (not is_first_reenter))
+                                re_all = prof_cfg.get("reenter_clicks") or []
+                                re_steps = [
+                                    st_r for st_r in re_all
+                                    if (not st_r.get("first_only", False)) or (not prof_reenter_done_first)
+                                ]
+                                skipped_fo = len(re_all) - len(re_steps)
+                                if not re_steps:
+                                    re_steps = re_all
+                                    skipped_fo = 0
+                                skip_tip = f"（已自动跳过 {skipped_fo} 步仅首轮步骤）" if skipped_fo > 0 else ""
+                                self.log(f"{pfx}🔁 [刷熟练度重进{'⚡' if use_re_turbo else ''}] 从选层界面自动重进魔塔关卡（{len(re_steps)} 步）{skip_tip}...")
+                                _set_prog("选层重进", "🔁 正在从选层自动进入魔塔关卡...")
+                                for idx_re, st_re in enumerate(re_steps, start=1):
                                     if not self._is_active(my_token):
                                         break
-                                    place_idx = 0
-                                    first_pass_done = False
-                                    repair_state.clear()
-                                    _reset_battle_fire_lock()
-                                    last_stage_scan_ts = 0.0
-                                    h_cfg_p = cur_deck.get("hero", {})
-                                    if h_cfg_p.get("enabled", False):
-                                        entered_p = self._wait_battle_and_place_hero(
-                                            tpl_hero, max_wait=20.0, token=my_token, ctx=ctx, allow_reclick_enter=False
+                                    rx_re, ry_re = int(st_re.get("x", 0)), int(st_re.get("y", 0))
+                                    if rx_re > 0 or ry_re > 0:
+                                        if use_re_turbo:
+                                            bg_click_turbo(hwnd, rx_re, ry_re)
+                                        else:
+                                            bg_click(hwnd, rx_re, ry_re)
+                                        fo_s = "[仅首轮] " if st_re.get("first_only") else ""
+                                        self.log(f"  {pfx}[重进] ({idx_re}/{len(re_steps)}) {fo_s}点击【{st_re.get('name', '选层')}】({rx_re}, {ry_re})")
+                                    raw_re_dl = max(0.05, float(st_re.get("delay", 1.2) or 1.2))
+                                    if use_re_turbo:
+                                        # 极速第2轮起：最后一步不等满固定 1.2s，仅停 0.12s 立刻高频盯屏，一见选卡房秒点开战！
+                                        re_dl = 0.12 if (idx_re == len(re_steps)) else min(raw_re_dl, 0.18)
+                                    else:
+                                        re_dl = raw_re_dl
+                                    self._sleep_interruptible(re_dl, my_token)
+                                if not self._is_active(my_token):
+                                    break
+                                place_idx = 0
+                                first_pass_done = False
+                                repair_state.clear()
+                                _reset_battle_fire_lock()
+                                last_stage_scan_ts = 0.0
+                                h_cfg_p = cur_deck.get("hero", {})
+                                roi_cache_p = ctx.setdefault("tpl_roi_cache", {}) if isinstance(ctx, dict) else {}
+                                # 先极速判定选层点击后进入的是【选卡/房间界面(stage_select)】还是直接进了战斗：
+                                # 重登/启动后的【第 1 轮】自动放宽探测上限至 20 秒适配初次资源加载，一旦识别到选卡界面立刻秒接手；
+                                # 第 2 轮起开启⚡极速时采用 50ms 局部 ROI 缓存探测，命中选卡界面直接无缝连点开战+放角色！
+                                landed_in_room = False
+                                room_score_p = 0.0
+                                probe_wait_s = 20.0 if is_first_reenter else (3.5 if h_cfg_p.get("enabled", False) else 12.0)
+                                t_probe0 = time.time()
+                                w_probe_dl = t_probe0 + probe_wait_s
+                                logged_re_slow = False
+                                last_re_disc_ts = t_probe0
+                                re_poll_i = 0
+                                while self._is_active(my_token) and time.time() < w_probe_dl:
+                                    now_pr = time.time()
+                                    re_poll_i += 1
+                                    if use_re_turbo and os.path.exists(tpl_select):
+                                        force_f_sel = (tpl_select not in roi_cache_p) or (re_poll_i % 12 == 0)
+                                        ok_sp, _, _, sc_sp = match_template_roi_cached(
+                                            cap, hwnd, tpl_select, thresh, roi_cache_p, force_full=force_f_sel
                                         )
-                                        if entered_p and self._is_active(my_token):
+                                        if ok_sp:
+                                            prof_reenter_done_first = True
+                                            landed_in_room = True
+                                            room_score_p = sc_sp
+                                            break
+                                        if h_cfg_p.get("enabled", False) and os.path.exists(tpl_hero) and (tpl_hero in roi_cache_p):
+                                            ok_hp, _, _, _ = match_template_roi_cached(
+                                                cap, hwnd, tpl_hero, 0.58, roi_cache_p, force_full=False
+                                            )
+                                            if ok_hp:
+                                                break
+                                    else:
+                                        scr_p = cap.capture_full(hwnd)
+                                        if scr_p is not None:
+                                            if os.path.exists(tpl_select):
+                                                ok_sp, bx_sp, by_sp, sc_sp = match_template_numpy(scr_p, tpl_select, thresh)
+                                                if ok_sp:
+                                                    prof_reenter_done_first = True
+                                                    landed_in_room = True
+                                                    room_score_p = sc_sp
+                                                    try:
+                                                        with Image.open(tpl_select) as ti_s:
+                                                            tw_s, th_s = ti_s.size
+                                                        roi_cache_p[tpl_select] = (
+                                                            max(0, bx_sp - tw_s // 2 - 44),
+                                                            max(0, by_sp - th_s // 2 - 44),
+                                                            min(scr_p.width, bx_sp + tw_s // 2 + 44),
+                                                            min(scr_p.height, by_sp + th_s // 2 + 44),
+                                                        )
+                                                    except Exception:
+                                                        pass
+                                                    break
+                                            if h_cfg_p.get("enabled", False) and os.path.exists(tpl_hero):
+                                                ok_hp, _, _, _ = match_template_numpy(scr_p, tpl_hero, 0.58)
+                                                if ok_hp:
+                                                    break
+                                            if is_first_reenter and (now_pr - t_probe0 >= 5.0):
+                                                if not logged_re_slow:
+                                                    logged_re_slow = True
+                                                    self.log(f"{pfx}⏳ 首轮进入魔塔选卡/战斗界面正在加载资源，耐心等待就绪（最长 {int(probe_wait_s)}s）...")
+                                                if (now_pr - last_re_disc_ts >= 6.0) and self.config.get("auto_reopen_on_disconnect", True):
+                                                    last_re_disc_ts = now_pr
+                                                    is_dp, d_rp = self._detect_disconnect_popup(scr_p, cur_deck_name=cur_deck_name, allow_ocr=True)
+                                                    if is_dp:
+                                                        self.log(f"{pfx}🔌 首轮魔塔加载期间检测到掉线（{d_rp}），中止等待交回主循环重登！")
+                                                        last_disconnect_ocr_ts = 0.0
+                                                        landed_in_room = True
+                                                        room_score_p = 0.0
+                                                        break
+                                    if (not _ic_p or self._is_battle_card_bar_visible(_ic_p[0], ctx=ctx)) and (self._read_fire_fast(ctx=ctx) is not None):
+                                        has_entered_battle = True
+                                        prof_reenter_done_first = True
+                                        prof_battle_start_mono = time.perf_counter()
+                                        if _try_lock_battle_fire(allow_turbo_reuse=use_re_turbo):
+                                            last_stage_scan_ts = time.perf_counter()
+                                        break
+                                    self._sleep_interruptible(0.05 if use_re_turbo else 0.20, my_token)
+                                # 极速直连开战：在极速模式命中选卡房后，直接当场连点选卡开战+放角色，省掉绕回主循环多拍一帧全屏的延迟！
+                                if use_re_turbo and landed_in_room and room_score_p > 0 and (not has_entered_battle) and self._is_active(my_token):
+                                    self.log(f"{pfx}⚡ 极速直连【选卡/房间界面】(匹配度={room_score_p:.2f})，秒点卡组并开战！")
+                                    _set_prog("极速开战")
+                                    self._exec_enter_sequence(token=my_token, ctx=ctx, turbo=True)
+                                    if h_cfg_p.get("enabled", False) and self._is_active(my_token):
+                                        entered_t = self._wait_battle_and_place_hero(
+                                            tpl_hero, max_wait=45.0, token=my_token, ctx=ctx, allow_reclick_enter=True, turbo=True
+                                        )
+                                        if entered_t and self._is_active(my_token):
                                             has_entered_battle = True
-                                            prof_battle_start_mono = time.perf_counter()
-                                            if _try_lock_battle_fire():
+                                            if prof_battle_start_mono is None:
+                                                prof_battle_start_mono = time.perf_counter()
+                                            if _try_lock_battle_fire(allow_turbo_reuse=True):
                                                 last_stage_scan_ts = time.perf_counter()
                                     else:
-                                        # 未启用放角色时，等待至多 12s 直到出现选卡【开始】按钮或战斗卡槽/火苗
-                                        w_dl_p = time.time() + 12.0
-                                        while self._is_active(my_token) and time.time() < w_dl_p:
-                                            scr_p = cap.capture_full(hwnd)
-                                            if scr_p is not None and os.path.exists(tpl_select):
-                                                ok_sp, _, _, _ = match_template_numpy(scr_p, tpl_select, thresh)
-                                                if ok_sp:
-                                                    break
-                                            if (not _ic_p or self._is_battle_card_bar_visible(_ic_p[0], ctx=ctx)) and (self._read_fire_fast(ctx=ctx) is not None):
-                                                has_entered_battle = True
-                                                prof_battle_start_mono = time.perf_counter()
-                                                if _try_lock_battle_fire():
-                                                    last_stage_scan_ts = time.perf_counter()
-                                                break
-                                            self._sleep_interruptible(0.25, my_token)
-                                    continue
+                                        self._sleep_interruptible(0.25, my_token)
+                                elif (not landed_in_room) and (not has_entered_battle) and h_cfg_p.get("enabled", False) and self._is_active(my_token):
+                                    entered_p = self._wait_battle_and_place_hero(
+                                        tpl_hero, max_wait=15.0, token=my_token, ctx=ctx, allow_reclick_enter=False, turbo=use_re_turbo
+                                    )
+                                    if entered_p and self._is_active(my_token):
+                                        has_entered_battle = True
+                                        prof_reenter_done_first = True
+                                        prof_battle_start_mono = time.perf_counter()
+                                        if _try_lock_battle_fire(allow_turbo_reuse=use_re_turbo):
+                                            last_stage_scan_ts = time.perf_counter()
+                                continue
 
                     if not self._is_active(my_token):
                         break
@@ -15296,7 +15902,7 @@ class MeishiBotGUI:
 
                         # (b) 第一轮布阵开启“抗火球干扰 + 回点卡槽验亮法”
                         should_verify = bool(opts.get("verify_placed", True)) and (not first_pass_done)
-                        res_status = self._exec_single_placement(step, verify=should_verify, ctx=ctx)
+                        res_status = self._exec_single_placement(step, verify=should_verify, ctx=ctx, turbo=prof_turbo)
                         if res_status == "modal":
                             self._park_cursor_left(ctx=ctx)
                             last_stage_scan_ts = 0.0
@@ -15376,6 +15982,8 @@ class MeishiBotGUI:
                                     _set_prog("布阵完成✓", "🎉 本轮布阵已完成，监测继续/结算中...")
                                     self.log(f"{pfx}🎉 本轮全部 {len(active_steps)} 步布阵已完成！正在后台监测【继续战斗】与【战斗结束】...")
                         wait_s = float(step.get("delay", 0.3))
+                        if prof_turbo and wait_s <= 0.45:
+                            wait_s = min(wait_s, 0.04)
                         if prof_enabled and has_entered_battle and prof_battle_start_mono is not None:
                             rem_cap = max(0.0, prof_max_sec - (time.perf_counter() - prof_battle_start_mono))
                             wait_s = min(wait_s, rem_cap)
