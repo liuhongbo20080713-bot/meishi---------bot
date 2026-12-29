@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 3.2.4 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.2.7 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -35,7 +35,7 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-APP_VERSION = "3.2.6"
+APP_VERSION = "3.2.7"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
 
@@ -7609,10 +7609,15 @@ class MeishiBotGUI:
             }
             k, label = key_map[mode]
             pts[k] = [gx, gy]
+            if self.orig_w > 200 and self.orig_h > 200:
+                if k in ("tab_xy", "user_xy", "pass_xy", "submit_xy"):
+                    pts["ref_modal_size"] = [int(self.orig_w), int(self.orig_h)]
+                elif k == "open_xy":
+                    pts["ref_open_size"] = [int(self.orig_w), int(self.orig_h)]
             self.click_pick_mode.set("test_click")
             self._refresh_login_pts_label()
             self.save_config()
-            self.log(f"✅ 已设定登录页【{label}】坐标为 ({gx}, {gy})")
+            self.log(f"✅ 已设定登录页【{label}】坐标为 ({gx}, {gy})（已自动记录当前画幅 {self.orig_w}×{self.orig_h} 供弹窗自适应）")
 
         elif mode == "add_login_after":
             pts = self._get_login_points()
@@ -10006,6 +10011,116 @@ class MeishiBotGUI:
         best = max(matched, key=lambda c: c[2])
         return best[0]
 
+    @staticmethod
+    def _detect_centered_login_modal(screen: Image.Image):
+        """
+        检测 7k7k 等网页居中白色登录弹窗的精确像素边界 (mx0, my0, mx1, my1)：
+        仅在暗色半透明遮罩中央存在完整白底弹窗卡片时返回四元组，否则返回 None。
+        """
+        if screen is None:
+            return None
+        sw, sh = screen.size
+        if sw < 600 or sh < 400:
+            return None
+        try:
+            arr = np.asarray(screen.convert("RGB"))
+            # 弹窗通常位于页面中段 [20%..80%] 宽度、[15%..85%] 高度；且四周边缘存在半透明深色遮罩
+            white = (arr[:, :, 0] > 245) & (arr[:, :, 1] > 245) & (arr[:, :, 2] > 245)
+            cx0, cx1 = int(sw * 0.25), int(sw * 0.75)
+            cy0, cy1 = int(sh * 0.15), int(sh * 0.85)
+            row_frac = white[:, cx0:cx1].mean(axis=1)
+            ys = np.where(row_frac > 0.35)[0]
+            if len(ys) < int(sh * 0.22):
+                return None
+            # 取最长连续白色纵段，排除顶部/底部白色页面区域
+            splits = np.where(np.diff(ys) > 8)[0]
+            runs = np.split(ys, splits + 1)
+            best_y_run = max(runs, key=len)
+            my0, my1 = int(best_y_run[0]), int(best_y_run[-1])
+            mh = my1 - my0
+            if mh < int(sh * 0.24) or mh > int(sh * 0.72):
+                return None
+            col_frac = white[my0 + mh // 6 : my1 - mh // 6, :].mean(axis=0)
+            xs = np.where(col_frac > 0.45)[0]
+            if len(xs) < int(sw * 0.20):
+                return None
+            xsplits = np.where(np.diff(xs) > 8)[0]
+            xruns = np.split(xs, xsplits + 1)
+            best_x_run = max(xruns, key=len)
+            mx0, mx1 = int(best_x_run[0]), int(best_x_run[-1])
+            mw = mx1 - mx0
+            if mw < int(sw * 0.22) or mw > int(sw * 0.65):
+                return None
+            # 确认弹窗大致水平居中且上下方为较暗遮罩（区别于普通白底网页）
+            if abs(((mx0 + mx1) / 2.0) - (sw / 2.0)) > sw * 0.12:
+                return None
+            above_y = max(0, my0 - 40)
+            if my0 > 60:
+                above_lum = float(arr[above_y : max(above_y + 1, my0 - 10), mx0 + mw // 4 : mx1 - mw // 4].mean())
+                if above_lum > 185.0:
+                    return None
+            return (mx0, my0, mx1, my1)
+        except Exception:
+            return None
+
+    def _adapt_login_modal_points(self, pts: dict, hwnd: int, screen: Image.Image = None):
+        """
+        对居中登录弹窗点位（tab_xy / user_xy / pass_xy / submit_xy）执行画幅自适应补偿：
+        1) 若已记录 ref_modal_size（录点时的浏览器渲染区宽高），按居中弹窗偏移 dx=(cur_w-ref_w)/2, dy=(cur_h-ref_h)/2 精确补偿
+           （例如开启/关闭 Windows 自动隐藏任务栏导致 2560×1366 ↔ 2560×1460 变化时自动精准补偿 ±47px）；
+        2) 若为老配置未记录 ref_modal_size，或视觉检测到居中白色登录弹窗且账号框/标签点位落偏到框外，自动按真实弹窗框对齐纠偏！
+        返回 (t_xy, u_xy, p_xy, s_xy, note_str)。
+        """
+        t_xy = list(pts["tab_xy"]) if pts.get("tab_xy") else None
+        u_xy = list(pts["user_xy"]) if pts.get("user_xy") else None
+        p_xy = list(pts["pass_xy"]) if pts.get("pass_xy") else None
+        s_xy = list(pts["submit_xy"]) if pts.get("submit_xy") else None
+        note = ""
+        try:
+            rl, rt, rr, rb = get_window_rect(hwnd)
+            cur_w, cur_h = rr - rl, rb - rt
+        except Exception:
+            cur_w, cur_h = (screen.size if screen is not None else (0, 0))
+        if screen is not None and (cur_w < 200 or cur_h < 200):
+            cur_w, cur_h = screen.size
+
+        ref_ms = pts.get("ref_modal_size")
+        dx_ref, dy_ref = 0, 0
+        if isinstance(ref_ms, (list, tuple)) and len(ref_ms) == 2 and cur_w >= 400 and cur_h >= 300:
+            ref_w, ref_h = int(ref_ms[0] or 0), int(ref_ms[1] or 0)
+            if ref_w >= 400 and ref_h >= 300 and (abs(cur_w - ref_w) >= 4 or abs(cur_h - ref_h) >= 4):
+                dx_ref = int(round((cur_w - ref_w) / 2.0))
+                dy_ref = int(round((cur_h - ref_h) / 2.0))
+                for pt in (t_xy, u_xy, p_xy, s_xy):
+                    if pt is not None:
+                        pt[0] = int(pt[0]) + dx_ref
+                        pt[1] = int(pt[1]) + dy_ref
+                note = f"画幅 {ref_w}×{ref_h}→{cur_w}×{cur_h} 自动居中补偿 ({dx_ref:+d}, {dy_ref:+d}px)"
+
+        # 视觉兜底校验：检测真实 7k7k 居中登录弹窗框，老配置无 ref_modal_size 或任务栏切换后点位偏出输入框时自动对齐！
+        modal = self._detect_centered_login_modal(screen) if screen is not None else None
+        if modal is not None and u_xy is not None:
+            mx0, my0, mx1, my1 = modal
+            mh = max(1, my1 - my0)
+            # 7k7k 弹窗标准结构比例：用户登录标签 ~0.114，用户名框 [0.26..0.385] (中 0.323)，密码框 [0.43..0.555] (中 0.491)
+            u_min_y = my0 + int(mh * 0.25)
+            u_max_y = my0 + int(mh * 0.40)
+            if not (u_min_y <= u_xy[1] <= u_max_y):
+                target_u_y = my0 + int(round(mh * 0.323))
+                dy_vis = target_u_y - int(u_xy[1])
+                if 10 <= abs(dy_vis) <= 180:
+                    for pt in (u_xy, p_xy, s_xy):
+                        if pt is not None:
+                            pt[1] = int(pt[1]) + dy_vis
+                    note = (note + " + " if note else "") + f"视觉对齐登录弹窗 (dy={dy_vis:+d}px)"
+            if t_xy is not None:
+                # 若切回登录标签坐标落在弹窗外（例如高度变化后点到了暗色遮罩），自动拉回弹窗顶部【用户登录】标签纵坐标
+                if not (my0 + int(mh * 0.04) <= t_xy[1] <= my0 + int(mh * 0.20)):
+                    t_xy[1] = my0 + int(round(mh * 0.114))
+                    if "弹窗" not in note:
+                        note = (note + " + " if note else "") + "自动修正【用户登录】标签纵坐标"
+        return t_xy, u_xy, p_xy, s_xy, note
+
     def _exec_auto_login(self, acc: dict = None, token=None, target_hwnd: int = 0) -> bool:
         if acc is None:
             acc, _ = self._get_selected_account()
@@ -10069,7 +10184,36 @@ class MeishiBotGUI:
                 self._sleep_interruptible(1.2, token)
                 if not getattr(self, "_alive", True) or (token is not None and not self._is_active(token)):
                     return False
-            t_xy = pts.get("tab_xy")
+            # 按实时渲染区尺寸 + 居中弹窗视觉检测，自动补偿任务栏隐藏/显示或窗口高度变化导致的登录框垂直偏移！
+            scr_login_modal = None
+            try:
+                _cap_lg = FastWindowCapturer()
+                try:
+                    scr_login_modal = _cap_lg.capture_full(hwnd)
+                finally:
+                    _cap_lg.close()
+            except Exception:
+                scr_login_modal = None
+            t_xy, u_xy, p_xy, s_xy, adapt_note = self._adapt_login_modal_points(pts, hwnd, screen=scr_login_modal)
+            if adapt_note:
+                self.log(f"  📐 [{acc_name}][登录弹窗自适应] {adapt_note}")
+                # 老配置首次通过视觉对齐校准后，自动回写当前画幅基准 ref_modal_size，以后切换任务栏直接按画幅秒算！
+                if not pts.get("ref_modal_size") and scr_login_modal is not None:
+                    try:
+                        live_pts = self._get_login_points()
+                        if t_xy:
+                            live_pts["tab_xy"] = list(t_xy)
+                        if u_xy:
+                            live_pts["user_xy"] = list(u_xy)
+                        if p_xy:
+                            live_pts["pass_xy"] = list(p_xy)
+                        if s_xy:
+                            live_pts["submit_xy"] = list(s_xy)
+                        live_pts["ref_modal_size"] = [int(scr_login_modal.width), int(scr_login_modal.height)]
+                        self.save_config(silent=True)
+                        self.root.after(0, self._refresh_login_pts_label)
+                    except Exception:
+                        pass
             if t_xy:
                 bg_click_fast(hwnd, int(t_xy[0]), int(t_xy[1]))
                 self.log(f"  [{acc_name}][切回登录页] 后台点击 ({t_xy[0]}, {t_xy[1]})")
