@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-刷关模拟器 3.2.7 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
+刷关模拟器 3.3.2 (Flash) - FCBrowser / FFBrowser《美食大战老鼠》后台自动闯关助手
 特性：
 1. 纯后台虚拟鼠标消息（WM_MOUSEMOVE + WM_LBUTTONDOWN/UP + 自动右键取消余卡），完全不抢占真实鼠标。
 2. 零闪烁实时后台画面同步（约 7 FPS），可像小窗监视器一样实时观察后台浏览器反馈。
@@ -15,9 +15,11 @@
 import ast
 import atexit
 import base64
+import contextlib
 import copy
 import ctypes
 from ctypes import wintypes
+import datetime
 import hashlib
 import io
 import json
@@ -25,6 +27,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -35,9 +38,41 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-APP_VERSION = "3.2.7"
+APP_VERSION = "3.3.2"
 UPDATE_REPO = "liuhongbo20080713-bot/meishi---------bot"
 UPDATE_BRANCH = "main"
+
+# 【4.自动签到】全分辨率自适应内置归一化坐标（基于 16:10 Flash 主画布 u∈[0,1], v∈[0,1]，实机 5 图精确测绘）
+DAILY_BUILTIN_UV = {
+    # 主城入口（支持在【4.自动签到 → 入口点位微调】中一键覆盖）
+    "lobby_checkin": (0.6430, 0.0520),     # 顶栏【每日签到】
+    "lobby_vip": (0.7080, 0.0550),         # 顶栏【VIP签到】
+    "lobby_guild": (0.8180, 0.9420),       # 底栏【公会】
+    # 每日签到弹窗（7×5 月历格，按当天日期 1~31 自动推算行列）
+    "checkin_grid_u0": 0.4140,
+    "checkin_grid_du": 0.07364,
+    "checkin_grid_v0": 0.3008,
+    "checkin_grid_dv": 0.1202,
+    "checkin_close": (0.8977, 0.0985),
+    # 美食 VIP 弹窗
+    "vip_checkin": (0.7712, 0.3183),       # 右上【每日签到】
+    "vip_salary": (0.2367, 0.4774),        # 左侧【每日工资领取 → 领取】
+    "vip_close": (0.8625, 0.1060),
+    # 我的公会弹窗
+    "guild_activity": (0.7501, 0.7247),    # 右下【公会活动】
+    "guild_task_btn": (0.7332, 0.5350),    # 弹出子菜单【公会任务】
+    "guild_garden_btn": (0.8443, 0.5350),  # 弹出子菜单【公会花园】
+    "guild_close": (0.9517, 0.1128),       # 外层【我的公会】关闭 X
+    # 我的公会花园弹窗
+    "garden_water": (0.8150, 0.6050),      # 【浇水】
+    "garden_fertilize": (0.8150, 0.7000),  # 【施肥】（每天 3 次）
+    "garden_close": (0.8981, 0.1074),      # 内层【我的公会花园】关闭 X
+    # 公会任务弹窗（不限字体颜色、不限上方会长任务条数）
+    "task_claim_btn": (0.6755, 0.8971),    # 右下【领取奖励】
+    "task_scroll_down": (0.4530, 0.8690),  # 左侧列表滚动条下箭头
+    "task_close": (0.8981, 0.1074),        # 内层【公会任务】关闭 X
+    "task_row_dv": 0.0482,                 # 任务列表固定行距
+}
 
 
 def _parse_version_tuple(ver_str: str) -> tuple:
@@ -1217,7 +1252,11 @@ def get_root_window(hwnd: int) -> int:
     return user32.GetAncestor(hwnd, GA_ROOT) or hwnd
 
 
-def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behind: bool = False):
+_STEALTH_ROOTS = set()
+_STEALTH_ROOTS_LOCK = threading.Lock()
+
+
+def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behind: bool = False, fallback_fg: int = 0):
     """
     一键切换目标顶层窗口的【彻底隐身 + 鼠标穿透 + 防抢焦点】（专攻最大化 Chromium/FFBrowser/FCBrowser GPU DirectComposition！）：
     - 开启时：
@@ -1225,15 +1264,18 @@ def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behin
       2. 记录原始坐标 (x, y, w, h)、是否最大化 (WS_MAXIMIZE) 与样式；
       3. 关键修复：先剥离 WS_MAXIMIZE 标志解锁 Windows 最大化位置锁死（但不触发 SW_RESTORE 缩窗！），
          再用原尺寸 (rw, rh) 平滑移至屏幕右下角外侧仅留 2px 接触桌面（坐标 100% 不变，且防 Chromium 休眠！）；
-      4. 叠加 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE + alpha=1 + HWND_BOTTOM，
-         点击网页绝不弹到最上层抢焦点，物理鼠标也绝不干扰页面。
+      4. 叠加 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE + alpha=1 + HWND_BOTTOM（不改动 WS_EX_TOOLWINDOW/WS_EX_APPWINDOW，
+         避免 Win11 DWM / 第三方顶栏桌面壳在切换工具窗样式时于屏幕左上角残留 100×100 小黑框；防抢焦点由 3.2.11 CDP 引擎从内核根治）；
+         若隐身瞬间该窗正占着前台焦点，立即释放焦点。
     - 关闭时：
-      - keep_behind=False：还原尺寸/坐标/最大化状态并前置显示；
+      - keep_behind=False：还原尺寸/坐标/最大化状态与任务栏样式并前置显示；
       - keep_behind=True ：静默还原原位与尺寸但保持沉底不抢前台焦点（供后台自动登录结束后无打扰还原）。
     """
     GWL_STYLE = -16
     WS_MAXIMIZE = 0x01000000
     WS_EX_NOACTIVATE = 0x08000000
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
     if not root_hwnd or not user32.IsWindow(root_hwnd):
         return False, orig_state
     if enable:
@@ -1256,9 +1298,9 @@ def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behin
         cur_style = user32.GetWindowLongW(root_hwnd, GWL_STYLE)
         was_zoomed = bool(user32.IsZoomed(root_hwnd) or (cur_style & WS_MAXIMIZE))
         # 防二次隐身覆盖原坐标：若窗口此刻已在屏幕外侧角落（例如自动登录临时隐身期间又按了 F10），
-        # 绝不把屏幕外坐标 (hide_x, hide_y) 或透明样式存成“原始状态”！
+        # 绝不把屏幕外坐标 (hide_x, hide_y) 或透明/工具窗样式存成“原始状态”！
         already_offscreen = bool(rl >= pw - 80 or rt >= ph - 80)
-        clean_ex = cur_ex & (~WS_EX_LAYERED) & (~WS_EX_TRANSPARENT) & (~WS_EX_NOACTIVATE)
+        clean_ex = cur_ex & (~WS_EX_LAYERED) & (~WS_EX_TRANSPARENT) & (~WS_EX_NOACTIVATE) & (~WS_EX_TOOLWINDOW)
         saved = (
             {
                 "ex": clean_ex,
@@ -1302,8 +1344,18 @@ def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behin
                 int(rh),
                 SWP_NOACTIVATE | SWP_FRAMECHANGED,
             )
+        with _STEALTH_ROOTS_LOCK:
+            _STEALTH_ROOTS.add(int(root_hwnd))
+        # 若隐身前该游戏窗口正处于前台焦点，立即把焦点交还 fallback_fg，防止隐身后仍占着前台激活态
+        try:
+            if user32.GetForegroundWindow() == root_hwnd and fallback_fg and fallback_fg != root_hwnd and user32.IsWindow(fallback_fg):
+                user32.SetForegroundWindow(fallback_fg)
+        except Exception:
+            pass
         return True, saved
     else:
+        with _STEALTH_ROOTS_LOCK:
+            _STEALTH_ROOTS.discard(int(root_hwnd))
         cur_ex = user32.GetWindowLongW(root_hwnd, GWL_EXSTYLE)
         if cur_ex & WS_EX_LAYERED:
             user32.SetLayeredWindowAttributes(root_hwnd, 0, 255, LWA_ALPHA)
@@ -1313,7 +1365,7 @@ def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behin
         ph = user32.GetSystemMetrics(1)
         was_zoomed = False
         if isinstance(orig_state, dict):
-            restore_ex = orig_state.get("ex", cur_ex) & (~WS_EX_TRANSPARENT) & (~WS_EX_NOACTIVATE) & (~WS_EX_LAYERED)
+            restore_ex = orig_state.get("ex", cur_ex) & (~WS_EX_TRANSPARENT) & (~WS_EX_NOACTIVATE) & (~WS_EX_LAYERED) & (~WS_EX_TOOLWINDOW)
             rx = int(orig_state.get("x", 0))
             ry = int(orig_state.get("y", 0))
             rw = int(orig_state.get("w", 0))
@@ -1327,7 +1379,7 @@ def set_window_stealth(root_hwnd: int, enable: bool, orig_state=None, keep_behin
                 user32.SetWindowLongW(root_hwnd, GWL_STYLE, orig_state["style"] & (~WS_MAXIMIZE))
             flags = (SWP_FRAMECHANGED if (rw > 100 and rh > 100) else (SWP_NOSIZE | SWP_FRAMECHANGED))
         else:
-            restore_ex = cur_ex & (~WS_EX_TRANSPARENT) & (~WS_EX_LAYERED) & (~WS_EX_NOACTIVATE)
+            restore_ex = cur_ex & (~WS_EX_TRANSPARENT) & (~WS_EX_LAYERED) & (~WS_EX_NOACTIVATE) & (~WS_EX_TOOLWINDOW)
             rx, ry, rw, rh = 0, 0, 0, 0
             flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED
         user32.SetWindowLongW(root_hwnd, GWL_EXSTYLE, restore_ex)
@@ -1492,45 +1544,778 @@ def _to_client_xy(hwnd: int, x: int, y: int):
     return max(0, int(x) - ox), max(0, int(y) - oy)
 
 
+# ==================== Chrome DevTools Protocol (CDP) 零抢焦点后台输入引擎 ====================
+# Chromium 收到 Win32 WM_LBUTTONDOWN 时会在内核主动调用 SetForegroundWindow/Activate，
+# 导致前台软件失焦或弹窗盖屏；通过本机回环 127.0.0.1 CDP WebSocket (Input.dispatchMouseEvent)
+# 直接向 Chromium 输入路由器注入事件，全程不触发任何 Win32 窗口激活消息，同时完整支持
+# HTML 网页、跨域登录 iframe 以及 PPAPI Flash 游戏画面 (direct/opaque/window 全模式)。
+
+_CDP_PORT_MIN = 19222
+_CDP_PORT_MAX = 19399
+_CDP_VK_META = {
+    0x08: ("Backspace", "Backspace"),
+    0x09: ("Tab", "Tab"),
+    0x0D: ("Enter", "Enter"),
+    0x1B: ("Escape", "Escape"),
+    0x20: (" ", "Space"),
+    0x25: ("ArrowLeft", "ArrowLeft"),
+    0x26: ("ArrowUp", "ArrowUp"),
+    0x27: ("ArrowRight", "ArrowRight"),
+    0x28: ("ArrowDown", "ArrowDown"),
+    0x2E: ("Delete", "Delete"),
+}
+
+
+class _MiniCDPClient:
+    """零第三方依赖的轻量级 stdlib WebSocket 客户端，专用于本机 Chromium DevTools Protocol。"""
+
+    def __init__(self, ws_url: str, timeout: float = 2.5):
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("CDP WebSocket handshake EOF")
+            resp += chunk
+        header, rest = resp.split(b"\r\n\r\n", 1)
+        first_line = header.split(b"\r\n", 1)[0].decode("latin1", "replace")
+        if "101" not in first_line:
+            raise RuntimeError(f"CDP WebSocket upgrade failed: {first_line}")
+        self._buf = bytearray(rest)
+        self._next_id = 1
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self.sock.recv(16384)
+            if not chunk:
+                raise RuntimeError("CDP WebSocket EOF")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _send_frame(self, opcode: int, payload: bytes):
+        mask = os.urandom(4)
+        n = len(payload)
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", n))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", n))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _recv_message(self) -> str:
+        fragments = []
+        while True:
+            b1, b2 = self._recv_exact(2)
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+            mask = self._recv_exact(4) if masked else None
+            data = self._recv_exact(length)
+            if mask:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            if opcode == 0x8:
+                raise RuntimeError("CDP WebSocket closed")
+            if opcode == 0x9:
+                self._send_frame(0xA, data)
+                continue
+            if opcode == 0xA:
+                continue
+            if opcode in (0x0, 0x1, 0x2):
+                fragments.append(data)
+                if fin:
+                    return b"".join(fragments).decode("utf-8", "replace")
+
+    def call(self, method: str, params: dict = None, timeout: float = 2.0) -> dict:
+        cid = self._next_id
+        self._next_id += 1
+        msg = {"id": cid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self._send_frame(0x1, json.dumps(msg, separators=(",", ":")).encode("utf-8"))
+        self.sock.settimeout(timeout)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            raw = self._recv_message()
+            obj = json.loads(raw)
+            if obj.get("id") == cid:
+                if "error" in obj:
+                    raise RuntimeError(f"CDP {method} error: {obj['error']}")
+                return obj.get("result", {})
+        raise TimeoutError(f"CDP timeout: {method}")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class _CDPWindowSession:
+    """单个 FFBrowser 顶层窗口对应的持久化 CDP 会话（带自动标签页追踪与 DPI 坐标映射）。"""
+
+    def __init__(self, root_h: int, port: int):
+        self.root_h = int(root_h)
+        self.port = int(port)
+        self.lock = threading.Lock()
+        self.client = None
+        self.target_id = ""
+        self.cached_title = ""
+        self.scale_x = 0.0
+        self.scale_y = 0.0
+        self.last_phys_size = (0, 0)
+        self.fail_count = 0
+        self.cooldown_until = 0.0
+
+    def close(self):
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+        self.target_id = ""
+        self.last_phys_size = (0, 0)
+
+    @staticmethod
+    def _clean_browser_title(raw_title: str) -> str:
+        t = (raw_title or "").strip()
+        for suf in (" - Flash游戏浏览器", " - Flash浏览器", " - Google Chrome", " - Chromium"):
+            if t.endswith(suf):
+                return t[:-len(suf)].strip()
+        return t
+
+    def _fetch_targets(self) -> list:
+        url = f"http://127.0.0.1:{self.port}/json"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=0.8) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return data if isinstance(data, list) else []
+
+    def _pick_active_target(self, targets: list, root_title: str):
+        pages = [
+            t for t in targets
+            if t.get("type") == "page" and t.get("webSocketDebuggerUrl")
+        ]
+        if not pages:
+            return None
+        clean_root = self._clean_browser_title(root_title)
+        best = None
+        best_score = -10**9
+        for idx, t in enumerate(pages):
+            t_title = (t.get("title") or "").strip()
+            t_url = (t.get("url") or "").strip()
+            t_url_l = t_url.lower()
+            score = max(0, 50 - idx)
+            if clean_root and t_title:
+                if t_title == clean_root:
+                    score += 1000
+                elif clean_root.startswith(t_title) or t_title.startswith(clean_root):
+                    score += 800
+                elif t_title in clean_root or clean_root in t_title:
+                    score += 500
+            is_internal = any(
+                t_url_l.startswith(p)
+                for p in ("ffbrowser://", "chrome://", "chrome-extension://", "devtools://", "about:")
+            )
+            if not is_internal and t_url_l:
+                score += 200
+            if any(k in t_url_l for k in ("td-7k7k", "123u.com", "7k7k.com")):
+                score += 120
+            if score > best_score:
+                best_score = score
+                best = t
+        return best
+
+    def _ensure_connected_locked(self, force_refresh: bool = False):
+        cur_title = get_window_text(self.root_h)
+        if not force_refresh and self.client is not None and cur_title == self.cached_title:
+            return
+        targets = self._fetch_targets()
+        target = self._pick_active_target(targets, cur_title)
+        if not target:
+            raise RuntimeError("No active CDP page target")
+        tid = str(target.get("id") or "")
+        if force_refresh or self.client is None or tid != self.target_id:
+            self.close()
+            self.client = _MiniCDPClient(target["webSocketDebuggerUrl"], timeout=2.0)
+            self.target_id = tid
+            self.last_phys_size = (0, 0)
+        self.cached_title = cur_title
+
+    def _find_render_child(self) -> int:
+        best_h = 0
+        best_area = 0
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(ch, __):
+            nonlocal best_h, best_area
+            if user32.IsWindowVisible(ch) and "Chrome_RenderWidgetHostHWND" in get_class_name(ch):
+                l, t, r, b = get_window_rect(ch)
+                area = max(0, r - l) * max(0, b - t)
+                if area > best_area:
+                    best_area = area
+                    best_h = int(ch)
+            return 1
+
+        user32.EnumChildWindows(self.root_h, WNDENUMPROC(_cb), 0)
+        return best_h
+
+    def _phys_to_css_locked(self, hwnd: int, x: int, y: int):
+        rc_h = int(hwnd or 0)
+        if rc_h == self.root_h or ("Chrome_RenderWidgetHostHWND" not in get_class_name(rc_h)) or (not user32.IsWindowVisible(rc_h)):
+            found_rc = self._find_render_child()
+            if found_rc and rc_h == self.root_h:
+                rl, rt, _, _ = get_window_rect(rc_h)
+                pt = wintypes.POINT(0, 0)
+                user32.ClientToScreen(found_rc, ctypes.byref(pt))
+                cx = max(0, int(x) + rl - pt.x)
+                cy = max(0, int(y) + rt - pt.y)
+                rc_h = found_rc
+            else:
+                if found_rc:
+                    rc_h = found_rc
+                cx, cy = _to_client_xy(rc_h, x, y)
+        else:
+            cx, cy = _to_client_xy(rc_h, x, y)
+
+        rect = wintypes.RECT()
+        phys_w = phys_h = 0
+        if rc_h and user32.GetClientRect(rc_h, ctypes.byref(rect)):
+            phys_w = max(0, int(rect.right - rect.left))
+            phys_h = max(0, int(rect.bottom - rect.top))
+
+        if (phys_w, phys_h) != self.last_phys_size or self.scale_x <= 0.0 or self.scale_y <= 0.0:
+            dpr = 1.0
+            iw = ih = 0
+            try:
+                res = self.client.call(
+                    "Runtime.evaluate",
+                    {
+                        "expression": "({dpr:window.devicePixelRatio||1,iw:window.innerWidth||0,ih:window.innerHeight||0})",
+                        "returnByValue": True,
+                    },
+                    timeout=1.2,
+                )
+                val = (res.get("result") or {}).get("value") or {}
+                dpr = float(val.get("dpr") or 1.0)
+                iw = int(val.get("iw") or 0)
+                ih = int(val.get("ih") or 0)
+            except Exception:
+                dpr = 1.0
+            sx = sy = dpr if 0.5 <= dpr <= 4.0 else 1.0
+            if phys_w > 50 and phys_h > 50 and iw > 50 and ih > 50:
+                cand_x = phys_w / float(iw)
+                cand_y = phys_h / float(ih)
+                if 0.5 <= cand_x <= 4.0 and 0.5 <= cand_y <= 4.0:
+                    sx, sy = cand_x, cand_y
+            self.scale_x = sx
+            self.scale_y = sy
+            self.last_phys_size = (phys_w, phys_h)
+
+        return round(cx / self.scale_x, 1), round(cy / self.scale_y, 1)
+
+    def run(self, fn):
+        if time.time() < self.cooldown_until:
+            return False
+        with self.lock:
+            if time.time() < self.cooldown_until:
+                return False
+            for attempt in range(2):
+                try:
+                    self._ensure_connected_locked(force_refresh=(attempt > 0))
+                    fn(self)
+                    self.fail_count = 0
+                    return True
+                except Exception:
+                    self.close()
+                    if attempt == 0:
+                        continue
+                    self.fail_count += 1
+                    if self.fail_count >= 2:
+                        self.cooldown_until = time.time() + 2.0
+                    return False
+        return False
+
+
+class _CDPInputManager:
+    """全局 CDP 端口分配与多账号窗口会话管理器（线程安全，未开启 CDP 的旧窗口自动回退 PostMessageW）。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sessions = {}         # root_hwnd -> _CDPWindowSession | None
+        self._profile_ports = {}    # norm_prof_dir_lower -> int
+        self._pid_ports = {}        # pid -> int
+        self._warned_roots = set()  # 已经提示过“未开启CDP”的旧窗口 root_hwnd
+        self._hint_callback = None
+
+    def set_hint_callback(self, cb):
+        self._hint_callback = cb
+
+    @staticmethod
+    def _is_port_free(port: int) -> bool:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", int(port)))
+            return True
+        except OSError:
+            return False
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+    def _collect_running_cdp_ports(self) -> set:
+        used = set()
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            try:
+                pname = (proc.info.get("name") or "").lower()
+                if pname not in ("ffbrowser.exe", "fcbrowser.exe", "chrome.exe"):
+                    continue
+                for arg in (proc.info.get("cmdline") or []):
+                    m = re.match(r"^--remote-debugging-port=(\d+)$", str(arg).strip(), re.I)
+                    if m:
+                        used.add(int(m.group(1)))
+            except Exception:
+                pass
+        return used
+
+    def allocate_port(self, prof_dir: str, preferred_slot: int = 0) -> int:
+        prof_key = os.path.normpath(prof_dir or "").lower()
+        with self._lock:
+            used = self._collect_running_cdp_ports()
+            for k, p in self._profile_ports.items():
+                if k != prof_key and p:
+                    used.add(int(p))
+            cand_list = []
+            pref = _CDP_PORT_MIN + (max(0, int(preferred_slot)) % 80)
+            cand_list.append(pref)
+            cand_list.extend(range(_CDP_PORT_MIN, _CDP_PORT_MAX + 1))
+            for port in cand_list:
+                if port in used:
+                    continue
+                if self._is_port_free(port):
+                    if prof_key:
+                        self._profile_ports[prof_key] = port
+                    return port
+            return _CDP_PORT_MIN
+
+    def register_launch(self, pid: int, prof_dir: str, port: int):
+        with self._lock:
+            if pid:
+                self._pid_ports[int(pid)] = int(port)
+            if prof_dir:
+                self._profile_ports[os.path.normpath(prof_dir).lower()] = int(port)
+
+    def _discover_port_for_root(self, root_h: int) -> int:
+        pid_val = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(root_h, ctypes.byref(pid_val))
+        pid = int(pid_val.value or 0)
+        if not pid:
+            return 0
+        with self._lock:
+            if pid in self._pid_ports:
+                return self._pid_ports[pid]
+        # 从浏览器进程或其父进程命令行中提取 --remote-debugging-port 与 --user-data-dir
+        try:
+            proc = psutil.Process(pid)
+            procs_to_check = [proc]
+            try:
+                par = proc.parent()
+                if par is not None:
+                    procs_to_check.append(par)
+            except Exception:
+                pass
+            for p in procs_to_check:
+                try:
+                    cmdline = p.cmdline() or []
+                except Exception:
+                    continue
+                for arg in cmdline:
+                    m = re.match(r"^--remote-debugging-port=(\d+)$", str(arg).strip(), re.I)
+                    if m:
+                        port = int(m.group(1))
+                        if port > 0:
+                            with self._lock:
+                                self._pid_ports[pid] = port
+                            return port
+                # 兜底：通过 --user-data-dir 匹配本轮启动时登记的端口
+                for arg in cmdline:
+                    s = str(arg).strip()
+                    if s.lower().startswith("--user-data-dir="):
+                        pdir = os.path.normpath(s.split("=", 1)[1].strip('"')).lower()
+                        with self._lock:
+                            if pdir in self._profile_ports:
+                                port = self._profile_ports[pdir]
+                                self._pid_ports[pid] = port
+                                return port
+        except Exception:
+            pass
+        return 0
+
+    @staticmethod
+    def _resolve_browser_root(hwnd: int) -> int:
+        if not hwnd or not user32.IsWindow(hwnd):
+            return 0
+        root_h = int(get_root_window(hwnd) or 0)
+        if not root_h or not user32.IsWindow(root_h):
+            return 0
+        # 若旧标签页的 Chrome_RenderWidgetHostHWND 在切标签后被 Chromium 脱离到隐藏宿主窗 (Chrome_WidgetWin_0 / 无标题)，
+        # 按同 PID 找回真正可见且有标题的 Chrome_WidgetWin 顶层浏览器窗，确保始终追踪当前激活标签页！
+        r_cls = get_class_name(root_h)
+        if ("Chrome_RenderWidgetHostHWND" in r_cls) or (not user32.IsWindowVisible(root_h)) or (not get_window_text(root_h)):
+            pid_val = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(root_h, ctypes.byref(pid_val))
+            pid = int(pid_val.value or 0)
+            if pid:
+                found = []
+                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
+
+                def _cb(h, __):
+                    if user32.IsWindowVisible(h) and "Chrome_WidgetWin" in get_class_name(h) and get_window_text(h):
+                        p = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+                        if int(p.value or 0) == pid:
+                            found.append(int(h))
+                            return 0
+                    return 1
+
+                user32.EnumWindows(WNDENUMPROC(_cb), 0)
+                if found:
+                    return found[0]
+        return root_h
+
+    def get_session(self, hwnd: int):
+        if not hwnd:
+            return None
+        root_h = self._resolve_browser_root(hwnd)
+        if not root_h or not user32.IsWindow(root_h):
+            return None
+        with self._lock:
+            if root_h in self._sessions:
+                return self._sessions[root_h]
+        port = self._discover_port_for_root(root_h)
+        with self._lock:
+            if root_h in self._sessions:
+                return self._sessions[root_h]
+            if port > 0:
+                sess = _CDPWindowSession(root_h, port)
+                self._sessions[root_h] = sess
+                return sess
+            self._sessions[root_h] = None
+            need_hint = (root_h not in self._warned_roots) and ("Chrome_WidgetWin" in get_class_name(root_h))
+            if need_hint:
+                self._warned_roots.add(root_h)
+        if need_hint and callable(self._hint_callback):
+            try:
+                self._hint_callback(root_h)
+            except Exception:
+                pass
+        return None
+
+    def invalidate(self, hwnd: int = 0):
+        root_h = int(get_root_window(hwnd) or hwnd or 0) if hwnd else 0
+        with self._lock:
+            if root_h:
+                sess = self._sessions.pop(root_h, None)
+                self._warned_roots.discard(root_h)
+                if sess is not None:
+                    sess.close()
+            else:
+                for sess in list(self._sessions.values()):
+                    if sess is not None:
+                        sess.close()
+                self._sessions.clear()
+                self._warned_roots.clear()
+
+    def move(self, hwnd: int, x: int, y: int) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+
+        def _do(s: _CDPWindowSession):
+            cx, cy = s._phys_to_css_locked(hwnd, x, y)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+
+        return sess.run(_do)
+
+    def click(self, hwnd: int, x: int, y: int, hover_s: float = 0.030, hold_s: float = 0.040, right_cancel: bool = False) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+
+        def _do(s: _CDPWindowSession):
+            cx, cy = s._phys_to_css_locked(hwnd, x, y)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+            if hover_s > 0:
+                time.sleep(hover_s)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+            if hold_s > 0:
+                time.sleep(hold_s)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+            if right_cancel:
+                time.sleep(0.06)
+                s.client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})
+                time.sleep(0.05)
+                s.client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})
+
+        return sess.run(_do)
+
+    def right_click(self, hwnd: int, x: int, y: int) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+
+        def _do(s: _CDPWindowSession):
+            cx, cy = s._phys_to_css_locked(hwnd, x, y)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+            time.sleep(0.03)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})
+            time.sleep(0.05)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})
+
+        return sess.run(_do)
+
+    def glide_and_click(self, hwnd: int, x: int, y: int) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+
+        def _do(s: _CDPWindowSession):
+            cx1, cy1 = s._phys_to_css_locked(hwnd, max(10, x - 60), y)
+            cx2, cy2 = s._phys_to_css_locked(hwnd, max(10, x - 20), y)
+            cx, cy = s._phys_to_css_locked(hwnd, x, y)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx1, "y": cy1})
+            time.sleep(0.05)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx2, "y": cy2})
+            time.sleep(0.05)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+            time.sleep(0.08)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+            time.sleep(0.08)
+            s.client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+
+        return sess.run(_do)
+
+    def send_vk(self, hwnd: int, vk: int) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+        key_name, code_name = _CDP_VK_META.get(int(vk), ("", ""))
+
+        def _do(s: _CDPWindowSession):
+            p_down = {"type": "rawKeyDown", "windowsVirtualKeyCode": int(vk)}
+            p_up = {"type": "keyUp", "windowsVirtualKeyCode": int(vk)}
+            if key_name:
+                p_down["key"] = p_up["key"] = key_name
+                p_down["code"] = p_up["code"] = code_name
+            s.client.call("Input.dispatchKeyEvent", p_down)
+            time.sleep(0.008)
+            s.client.call("Input.dispatchKeyEvent", p_up)
+
+        return sess.run(_do)
+
+    def clear_and_type(self, hwnd: int, x: int, y: int, text: str) -> bool:
+        sess = self.get_session(hwnd)
+        if sess is None:
+            return False
+
+        def _do(s: _CDPWindowSession):
+            cx, cy = s._phys_to_css_locked(hwnd, x, y)
+            for _ in range(2):
+                s.client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+                time.sleep(0.02)
+                s.client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+                time.sleep(0.025)
+                s.client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
+                time.sleep(0.04)
+            # Ctrl+A 全选清空 + Backspace/Delete 兜底，兼容普通网页与跨域登录 iframe 输入框
+            s.client.call("Input.dispatchKeyEvent", {"type": "rawKeyDown", "windowsVirtualKeyCode": 65, "key": "a", "code": "KeyA", "modifiers": 2})
+            s.client.call("Input.dispatchKeyEvent", {"type": "keyUp", "windowsVirtualKeyCode": 65, "key": "a", "code": "KeyA", "modifiers": 2})
+            s.client.call("Input.dispatchKeyEvent", {"type": "rawKeyDown", "windowsVirtualKeyCode": 8, "key": "Backspace", "code": "Backspace"})
+            s.client.call("Input.dispatchKeyEvent", {"type": "keyUp", "windowsVirtualKeyCode": 8, "key": "Backspace", "code": "Backspace"})
+            s.client.call("Input.dispatchKeyEvent", {"type": "rawKeyDown", "windowsVirtualKeyCode": 46, "key": "Delete", "code": "Delete"})
+            s.client.call("Input.dispatchKeyEvent", {"type": "keyUp", "windowsVirtualKeyCode": 46, "key": "Delete", "code": "Delete"})
+            time.sleep(0.03)
+            for ch in (text or ""):
+                s.client.call("Input.dispatchKeyEvent", {"type": "keyDown", "text": ch, "unmodifiedText": ch})
+                s.client.call("Input.dispatchKeyEvent", {"type": "keyUp"})
+                time.sleep(0.012)
+
+        return sess.run(_do)
+
+
+_CDP_MANAGER = _CDPInputManager()
+atexit.register(_CDP_MANAGER.invalidate)
+
+
 def bg_move(hwnd: int, x: int, y: int):
+    if _CDP_MANAGER.move(hwnd, x, y):
+        return
     cx, cy = _to_client_xy(hwnd, x, y)
     user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(cx, cy))
 
 
+def _is_hwnd_above(hwnd_a: int, hwnd_b: int, max_steps: int = 30) -> bool:
+    """判断顶层窗口 hwnd_a 在 Z-order 中是否排在 hwnd_b 上方（< 0.05ms）"""
+    if not hwnd_a or not hwnd_b or hwnd_a == hwnd_b:
+        return False
+    GW_HWNDNEXT = 2
+    cur = hwnd_a
+    for _ in range(max_steps):
+        cur = user32.GetWindow(cur, GW_HWNDNEXT)
+        if not cur:
+            return False
+        if cur == hwnd_b:
+            return True
+    return False
+
+
+@contextlib.contextmanager
+def _bg_noactivate_guard(hwnd: int, settle_s: float = 0.008):
+    """
+    防 Chromium / FFBrowser 收到 WM_LBUTTONDOWN 后抢前台焦点与跳到最上层盖屏守卫（覆盖隐身与非隐身双模式）：
+    1) 非隐身态且用户正在操作其他前台窗口 (fg_before != root_h)：
+       - 点击前临时给游戏顶层窗叠加 WS_EX_NOACTIVATE（零重绘闪烁），阻止 Chromium Activate() 弹到最前；
+       - 点击结束后若浏览器仍擅自跃至原前台窗口上方或抢走焦点，立刻压回 fg_before 之后并归还焦点，随后撤掉临时标志不影响用户手动操作。
+    2) F10 隐身态 (root_h in _STEALTH_ROOTS 或带 WS_EX_TRANSPARENT)：
+       - 核验 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE 未被 Chromium 重置；
+       - 点击后若试图浮起或抢走焦点，立刻压回 HWND_BOTTOM 并归还前台焦点。
+    """
+    WS_EX_NOACTIVATE = 0x08000000
+    root_h = get_root_window(hwnd) if hwnd else 0
+    if not root_h or not user32.IsWindow(root_h):
+        yield
+        return
+    fg_before = user32.GetForegroundWindow()
+    with _STEALTH_ROOTS_LOCK:
+        in_stealth_set = int(root_h) in _STEALTH_ROOTS
+    cur_ex = user32.GetWindowLongW(root_h, GWL_EXSTYLE)
+    is_stealthed = bool(in_stealth_set or ((cur_ex & WS_EX_TRANSPARENT) and (cur_ex & WS_EX_LAYERED)))
+    added_temp_noact = False
+    need_guard = bool(is_stealthed or (fg_before and fg_before != root_h))
+    if need_guard:
+        if is_stealthed:
+            want_bits = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+            if (cur_ex & want_bits) != want_bits:
+                user32.SetWindowLongW(root_h, GWL_EXSTYLE, cur_ex | want_bits)
+        else:
+            if not (cur_ex & WS_EX_NOACTIVATE):
+                user32.SetWindowLongW(root_h, GWL_EXSTYLE, cur_ex | WS_EX_NOACTIVATE)
+                added_temp_noact = True
+    try:
+        yield
+    finally:
+        if need_guard and user32.IsWindow(root_h):
+            if settle_s > 0:
+                time.sleep(settle_s)
+            fg_after = user32.GetForegroundWindow()
+            stole_fg = bool(fg_after == root_h and fg_before and fg_before != root_h and user32.IsWindow(fg_before))
+            if is_stealthed:
+                # 隐身态始终锁死在 Z-order 底层，绝不允许浮起干扰前台应用
+                GW_HWNDPREV = 3
+                if stole_fg or (user32.GetWindow(root_h, GW_HWNDPREV) == 0):
+                    user32.SetWindowPos(root_h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                if stole_fg:
+                    try:
+                        user32.SetForegroundWindow(fg_before)
+                    except Exception:
+                        pass
+            else:
+                # 非隐身态：若浏览器试图弹到当前前台窗口之上，立刻压回 fg_before 之后，绝不盖屏！
+                if stole_fg or (fg_before and user32.IsWindow(fg_before) and _is_hwnd_above(root_h, fg_before)):
+                    user32.SetWindowPos(root_h, fg_before, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                    if stole_fg:
+                        try:
+                            user32.SetForegroundWindow(fg_before)
+                        except Exception:
+                            pass
+                if added_temp_noact:
+                    with _STEALTH_ROOTS_LOCK:
+                        still_stealth = int(root_h) in _STEALTH_ROOTS
+                    if not still_stealth:
+                        ex_now = user32.GetWindowLongW(root_h, GWL_EXSTYLE)
+                        if (ex_now & WS_EX_NOACTIVATE) and not (ex_now & WS_EX_TRANSPARENT):
+                            user32.SetWindowLongW(root_h, GWL_EXSTYLE, ex_now & (~WS_EX_NOACTIVATE))
+
+
 def bg_right_click(hwnd: int, x: int, y: int):
+    if _CDP_MANAGER.right_click(hwnd, x, y):
+        return
     cx, cy = _to_client_xy(hwnd, x, y)
     lparam = make_lparam(cx, cy)
-    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.03)
-    user32.PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
-    time.sleep(0.05)
-    user32.PostMessageW(hwnd, WM_RBUTTONUP, 0, lparam)
+    with _bg_noactivate_guard(hwnd, settle_s=0.008):
+        user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+        time.sleep(0.03)
+        user32.PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
+        time.sleep(0.05)
+        user32.PostMessageW(hwnd, WM_RBUTTONUP, 0, lparam)
 
 
 def bg_click_fast(hwnd: int, x: int, y: int):
-    """稳健高速后台左键点击（移动后停留 36ms > 1个Flash渲染帧，确保网格高亮与点击 100% 生效）"""
+    """稳健高速后台左键点击（优先走 CDP 零抢焦点通道；旧窗回退 Win32 防抢前台守卫）"""
+    if _CDP_MANAGER.click(hwnd, x, y, hover_s=0.036, hold_s=0.036, right_cancel=False):
+        return
     cx, cy = _to_client_xy(hwnd, x, y)
     lparam = make_lparam(cx, cy)
-    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.036)
-    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    time.sleep(0.036)
-    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+    with _bg_noactivate_guard(hwnd, settle_s=0.008):
+        user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+        time.sleep(0.036)
+        user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+        time.sleep(0.036)
+        user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
 
 
 def bg_click_turbo(hwnd: int, x: int, y: int):
-    """极速连刷专用后台左键点击（20ms 移入 + 22ms 按下，兼顾 Flash 渲染帧稳定识别与极限连刷速度）"""
+    """极速连刷专用后台左键点击（优先走 CDP 零抢焦点通道，20ms 移入 + 22ms 按下兼顾 Flash 帧率与极限速度）"""
+    if _CDP_MANAGER.click(hwnd, x, y, hover_s=0.020, hold_s=0.022, right_cancel=False):
+        return
     cx, cy = _to_client_xy(hwnd, x, y)
     lparam = make_lparam(cx, cy)
-    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.020)
-    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    time.sleep(0.022)
-    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+    with _bg_noactivate_guard(hwnd, settle_s=0.004):
+        user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+        time.sleep(0.020)
+        user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+        time.sleep(0.022)
+        user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
 
 
 def bg_send_vk(hwnd: int, vk: int):
-    """纯后台发送单次虚拟按键（带扫描码，兼容 Chromium 渲染层）"""
+    """纯后台发送单次虚拟按键（优先走 CDP 通道，回退带扫描码 Win32 PostMessageW）"""
+    if _CDP_MANAGER.send_vk(hwnd, vk):
+        return
     scan = user32.MapVirtualKeyW(vk, 0) & 0xFF
     lp_down = 1 | (scan << 16)
     lp_up = 1 | (scan << 16) | (1 << 30) | (1 << 31)
@@ -1540,7 +2325,9 @@ def bg_send_vk(hwnd: int, vk: int):
 
 
 def bg_clear_and_type(hwnd: int, x: int, y: int, text: str):
-    """纯后台点击输入框 -> 投递内部焦点(不弹窗口) -> 清空残留字符 -> 逐字输入账号/密码"""
+    """纯后台点击输入框 -> 清空残留字符 -> 逐字输入账号/密码（优先 CDP 零抢焦点直投，兼容跨域 iframe）"""
+    if _CDP_MANAGER.clear_and_type(hwnd, x, y, text):
+        return
     WM_SETFOCUS = 0x0007
     bg_click_fast(hwnd, x, y)
     time.sleep(0.06)
@@ -1563,18 +2350,21 @@ def bg_clear_and_type(hwnd: int, x: int, y: int, text: str):
 
 
 def bg_click(hwnd: int, x: int, y: int, right_cancel: bool = False):
+    if _CDP_MANAGER.click(hwnd, x, y, hover_s=0.030, hold_s=0.040, right_cancel=right_cancel):
+        return
     cx, cy = _to_client_xy(hwnd, x, y)
     lparam = make_lparam(cx, cy)
-    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.03)
-    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    time.sleep(0.04)
-    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
-    if right_cancel:
-        time.sleep(0.06)
-        user32.PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
-        time.sleep(0.05)
-        user32.PostMessageW(hwnd, WM_RBUTTONUP, 0, lparam)
+    with _bg_noactivate_guard(hwnd, settle_s=0.008):
+        user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+        time.sleep(0.03)
+        user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+        time.sleep(0.04)
+        user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+        if right_cancel:
+            time.sleep(0.06)
+            user32.PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
+            time.sleep(0.05)
+            user32.PostMessageW(hwnd, WM_RBUTTONUP, 0, lparam)
 
 
 SRCCOPY = 0x00CC0020
@@ -4210,6 +5000,10 @@ class MeishiBotGUI:
         self._stealth_root_hwnd = 0
         self._stealth_orig_exstyle = None
         self._stealth_entries = []  # [(root_hwnd, saved_state), ...] 支持多开同时隐身全部游戏窗口
+        self._stealth_saved_map = {}  # {root_hwnd: saved_state} 统一记录全局与单号隐身原始坐标，确保恢复零遗漏
+        self._account_stealth_wanted = set()  # 按账号单独开启隐身的 acc_id 集合
+        self._account_stealth_exempt = set()  # 全局 F10 开启期间手动恢复显示的个别 acc_id
+        self._last_acc_status_sig = None
         self._temp_stealth_saved = {}  # {root_hwnd: saved_state} 后台自动登录临时隐身期间的原始状态共享表
         atexit.register(self._restore_stealth_on_exit)
 
@@ -4244,6 +5038,10 @@ class MeishiBotGUI:
         self._logging_in_accounts = set()
         self._reopening_accounts = set()
         self._account_last_reopen_ts = {}
+        self._daily_running = False
+        self._daily_token = ""
+        self._daily_seq = 0
+        self._daily_status_map = {}
 
         # 交互模式与选中卡片
         self.click_pick_mode = tk.StringVar(value="test_click")
@@ -4257,6 +5055,8 @@ class MeishiBotGUI:
         self.var_stage_plan_enabled = tk.BooleanVar(value=False)
         self.var_active_plan_name = tk.StringVar(value="默认计划")
         self.var_team_follow_plan = tk.BooleanVar(value=bool(self.config.get("team_follow_host_plan", True)))
+        self.var_plan_host_acc = tk.StringVar(value="(跟随账号管理)")
+        self.var_plan_member_acc = tk.StringVar(value="(跟随账号管理)")
         self.var_stage_cat_filter = tk.StringVar(value="全部分类")
         self.var_nav_route_scope = tk.StringVar(value="stage_enter")
         self.var_login_url = tk.StringVar(value=self.config.get("login_url") or DEFAULT_LOGIN_URL)
@@ -4280,6 +5080,12 @@ class MeishiBotGUI:
         self.style = ttk.Style(self.root)
 
         self._build_ui()
+        _CDP_MANAGER.set_hint_callback(
+            lambda _rh: self.log(
+                "ℹ️ 检测到当前浏览器未开启 CDP 零抢焦点通道（可能是升级前或手动打开的），"
+                "在【账号管理】点一次【🚀启动FFBrowser】重启浏览器即可彻底告别抢前台/抢鼠标。"
+            )
+        )
         # 禁止空格键隔空重触上次点过的按钮（防止点过【自动登录/重开/删除】后切页按空格误触发！）
         try:
             self.root.unbind_class("TButton", "<Key-space>")
@@ -4298,6 +5104,7 @@ class MeishiBotGUI:
         self._start_hotkey_listener()
         self._start_live_preview_loop()
         self._start_eta_ticker()
+        self._start_account_status_watcher()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         # 窗口布局完成后自动按锁定比例校准左右分栏宽度，彻底消除上下黑边
         self.root.after(120, lambda: self._layout_aspect_canvas(auto_balance_sash=True))
@@ -4889,21 +5696,33 @@ class MeishiBotGUI:
 
     def _restore_stealth_on_exit(self):
         restored_roots = set()
-        if self._stealth_active:
-            entries = list(self._stealth_entries)
-            if not entries and self._stealth_root_hwnd:
-                entries = [(self._stealth_root_hwnd, self._stealth_orig_exstyle)]
-            for rh, st in entries:
+        # 1) 恢复全局 F10 隐身列表
+        entries = list(self._stealth_entries)
+        if not entries and self._stealth_root_hwnd:
+            entries = [(self._stealth_root_hwnd, self._stealth_orig_exstyle)]
+        for rh, st in entries:
+            if rh and rh not in restored_roots and user32.IsWindow(rh):
                 try:
                     set_window_stealth(rh, False, st)
                     restored_roots.add(rh)
                 except Exception:
                     pass
-            self._stealth_active = False
-            self._stealth_root_hwnd = 0
-            self._stealth_orig_exstyle = None
-            self._stealth_entries = []
-        # 无论全局 F10 隐身是否开启，退出时必须一并恢复自动登录期间处于临时隐身状态的浏览器窗口！
+        # 2) 恢复所有单账号独立隐身的浏览器窗口
+        for rh, st in list(self._stealth_saved_map.items()):
+            self._stealth_saved_map.pop(rh, None)
+            if rh and rh not in restored_roots and user32.IsWindow(rh):
+                try:
+                    set_window_stealth(rh, False, st)
+                    restored_roots.add(rh)
+                except Exception:
+                    pass
+        self._stealth_active = False
+        self._stealth_root_hwnd = 0
+        self._stealth_orig_exstyle = None
+        self._stealth_entries = []
+        self._account_stealth_wanted.clear()
+        self._account_stealth_exempt.clear()
+        # 3) 无论全局 F10 隐身是否开启，退出时必须一并恢复自动登录期间处于临时隐身状态的浏览器窗口！
         for rh, st in list(self._temp_stealth_saved.items()):
             self._temp_stealth_saved.pop(rh, None)
             if rh and rh not in restored_roots and user32.IsWindow(rh):
@@ -5200,7 +6019,7 @@ class MeishiBotGUI:
         self.txt_log = tk.Text(log_body, height=5, font=("Consolas", 9))
         self.txt_log.pack(side="left", fill="both", expand=True)
         self.log(
-            f"欢迎使用刷关模拟器 {APP_VERSION}！右侧三大工作区已整合【1.卡组配置】【2.账号管理】【3.刷关计划】，10 套主题配色（含 Antigravity 同款）与比例锁定请点右上角【⚙ 系统设置】。"
+            f"欢迎使用刷关模拟器 {APP_VERSION}！右侧四大工作区已整合【1.卡组配置】【2.账号管理】【3.刷关计划】【4.自动签到】，10 套主题配色（含 Antigravity 同款）与比例锁定请点右上角【⚙ 系统设置】。"
         )
 
         # 中部主工作区：左侧 Zone 6 游戏实时画面 | 右侧 Zones 1/2/3 三页签共享区域
@@ -5258,6 +6077,7 @@ class MeishiBotGUI:
         self._build_tab_deck_config()
         self._build_tab_accounts()
         self._build_tab_stage_plan()
+        self._build_tab_daily_checkin()
 
     # ---- Zone 1: 卡组配置区（方案管理 + 录入卡片库 + 布阵落点 + 角色/火苗/移动板块 + 进图开战/模板/结算） ----
     def _build_tab_deck_config(self):
@@ -5611,10 +6431,32 @@ class MeishiBotGUI:
             expand_when_open=True,
             pady=(1, 2),
         )
+        abar_launch = ttk.Frame(self.sec_accounts.body)
+        abar_launch.pack(side="bottom", fill="x", pady=(1, 2))
+        self.var_new_browser_send_bottom = tk.BooleanVar(
+            value=bool(self.config.get("new_browser_send_bottom", True))
+        )
+        self.var_new_browser_auto_stealth = tk.BooleanVar(
+            value=bool(self.config.get("new_browser_auto_stealth", False))
+        )
+        ttk.Checkbutton(
+            abar_launch,
+            text="⬇ 新开浏览器默认沉底(不盖前台)",
+            variable=self.var_new_browser_send_bottom,
+            command=self._save_new_browser_behavior,
+        ).pack(side="left", padx=2)
+        ttk.Checkbutton(
+            abar_launch,
+            text="👻 新开浏览器自动隐身",
+            variable=self.var_new_browser_auto_stealth,
+            command=self._save_new_browser_behavior,
+        ).pack(side="left", padx=6)
+
         abar2 = ttk.Frame(self.sec_accounts.body)
         abar2.pack(side="bottom", fill="x", pady=2)
         ttk.Button(abar2, text="🚀启动FFBrowser", command=self._launch_selected_account_browser).pack(side="left", padx=2)
         ttk.Button(abar2, text="👁看此号", command=self._view_selected_account_window).pack(side="left", padx=1)
+        ttk.Button(abar2, text="👻此号隐身", command=self._toggle_selected_account_stealth).pack(side="left", padx=1)
         ttk.Button(abar2, text="🔑自动登录", command=self._run_selected_account_login).pack(side="left", padx=1)
         ttk.Button(abar2, text="🔄重开重登", command=self._manual_reopen_selected_account).pack(side="left", padx=1)
         ttk.Button(abar2, text="📋跨号复制", command=self._copy_deck_from_other_account).pack(side="right", padx=1)
@@ -5630,17 +6472,18 @@ class MeishiBotGUI:
 
         self.tree_accounts = ttk.Treeview(
             self.sec_accounts.body,
-            columns=("name", "user", "role", "team", "pickup", "pwd"),
+            columns=("name", "status", "user", "role", "team", "pickup", "pwd"),
             show="headings",
             height=7,
         )
         for col, title, w in [
-            ("name", "账号备注", 70),
-            ("user", "7k7k账号", 88),
-            ("role", "组队角色", 58),
-            ("team", "联刷", 38),
-            ("pickup", "拾取", 38),
-            ("pwd", "密码", 54),
+            ("name", "账号备注", 64),
+            ("status", "状态", 54),
+            ("user", "7k7k账号", 78),
+            ("role", "组队角色", 54),
+            ("team", "联刷", 34),
+            ("pickup", "拾取", 34),
+            ("pwd", "密码", 48),
         ]:
             self.tree_accounts.heading(col, text=title)
             self.tree_accounts.column(col, width=w, anchor="center")
@@ -5840,6 +6683,21 @@ class MeishiBotGUI:
             command=self._on_toggle_team_follow_plan,
         ).pack(side="left", padx=6)
 
+        prow_team = ttk.Frame(self.sec_stage_plan.body)
+        prow_team.pack(fill="x", pady=(1, 2))
+        ttk.Label(prow_team, text="👑固定房主:").pack(side="left", padx=(2, 2))
+        self.plan_host_combo = ModernDropdown(
+            prow_team, textvariable=self.var_plan_host_acc, width=10, state="readonly"
+        )
+        self.plan_host_combo.pack(side="left", padx=(0, 6))
+        self.plan_host_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_plan_team_bind_change("host"))
+        ttk.Label(prow_team, text="🙋固定队员:").pack(side="left", padx=(2, 2))
+        self.plan_member_combo = ModernDropdown(
+            prow_team, textvariable=self.var_plan_member_acc, width=10, state="readonly"
+        )
+        self.plan_member_combo.pack(side="left", padx=0)
+        self.plan_member_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_plan_team_bind_change("member"))
+
         pbar = ttk.Frame(self.sec_stage_plan.body)
         pbar.pack(side="bottom", fill="x", pady=2)
         ttk.Button(pbar, text="➕加关卡", command=self._add_stage_plan_item).pack(side="left", padx=1)
@@ -5977,7 +6835,126 @@ class MeishiBotGUI:
             self.tree_nav_steps.column(col, width=w, anchor="center")
         self.tree_nav_steps.pack(fill="both", expand=True, pady=2)
 
-    # ---- Zone 4: 独立【⚙ 系统设置】统一配置弹窗（高分屏 DPI 自适应，绝不裁切挤压） ----
+    # ---- Zone 4: 独立【4.自动签到】工作区（自动登号 → 每日签到/VIP → 可选施肥公会树×3+领任务奖 → 下线） ----
+    def _build_tab_daily_checkin(self):
+        tab_wrap = ScrollableTabFrame(self.notebook, padding=5)
+        self.tab_daily = tab_wrap
+        self.notebook.add(tab_wrap, text="4.自动签到")
+        tab = tab_wrap.inner
+
+        dcfg = self._get_daily_cfg()
+
+        # 顶部常驻：一键执行控制卡片
+        ctrl_card = ttk.LabelFrame(tab, text="📅 一键自动签到与公会树施肥（自动开浏览器登录 → 执行 → 下线）", padding=5)
+        ctrl_card.pack(fill="x", pady=(1, 3))
+
+        self.var_daily_checkin = tk.BooleanVar(value=bool(dcfg.get("do_checkin", True)))
+        self.var_daily_vip = tk.BooleanVar(value=bool(dcfg.get("do_vip", True)))
+        self.var_daily_fertilize = tk.BooleanVar(value=bool(dcfg.get("do_fertilize", True)))
+        self.var_daily_logout = tk.BooleanVar(value=bool(dcfg.get("auto_logout", True)))
+
+        chk_row1 = ttk.Frame(ctrl_card)
+        chk_row1.pack(fill="x", pady=1)
+        ttk.Checkbutton(
+            chk_row1, text="📅 每日签到(按今天几号自动点)", variable=self.var_daily_checkin, command=self._save_daily_cfg
+        ).pack(side="left", padx=2)
+        ttk.Checkbutton(
+            chk_row1, text="👑 VIP签到+领工资", variable=self.var_daily_vip, command=self._save_daily_cfg
+        ).pack(side="left", padx=6)
+
+        chk_row2 = ttk.Frame(ctrl_card)
+        chk_row2.pack(fill="x", pady=1)
+        ttk.Checkbutton(
+            chk_row2, text="🌳 施肥公会树(×3次)+领施肥任务奖", variable=self.var_daily_fertilize, command=self._save_daily_cfg
+        ).pack(side="left", padx=2)
+        ttk.Checkbutton(
+            chk_row2, text="👋 完成后自动关窗下线", variable=self.var_daily_logout, command=self._save_daily_cfg
+        ).pack(side="left", padx=6)
+
+        btn_row = ttk.Frame(ctrl_card)
+        btn_row.pack(fill="x", pady=(4, 2))
+        self.btn_daily_run_cur = ttk.Button(
+            btn_row, text="▶ 仅执行当前号", style="Accent.TButton", command=lambda: self._start_daily_routine(batch=False)
+        )
+        self.btn_daily_run_cur.pack(side="left", padx=2)
+        self.btn_daily_run_all = ttk.Button(
+            btn_row, text="🚀 批量执行已勾选号", style="Accent.TButton", command=lambda: self._start_daily_routine(batch=True)
+        )
+        self.btn_daily_run_all.pack(side="left", padx=2)
+        self.btn_daily_stop = ttk.Button(
+            btn_row, text="⏹ 停止", command=self._stop_daily_routine
+        )
+        self.btn_daily_stop.pack(side="left", padx=2)
+
+        self.lbl_daily_status = ttk.Label(
+            ctrl_card,
+            text="当前进度：就绪（未开浏览器将自动启动 CDP 零抢焦点窗口并后台登录）",
+            font=("Microsoft YaHei", 8),
+        )
+        self.lbl_daily_status.pack(anchor="w", pady=(2, 0))
+
+        # 折叠框 1：批量签到账号列表（支持按号勾选是否参与签到、是否施肥公会树）
+        self.sec_daily_accs = self._make_section(
+            tab,
+            "👥 签到账号列表（双击切换参与 / 支持按号单独开关施肥公会树）",
+            expanded=True,
+            summary="",
+            expand_when_open=True,
+            pady=(2, 2),
+        )
+        d_bar = ttk.Frame(self.sec_daily_accs.body)
+        d_bar.pack(side="bottom", fill="x", pady=2)
+        ttk.Button(d_bar, text="☑切参与签到", command=self._toggle_daily_account_enabled).pack(side="left", padx=1)
+        ttk.Button(d_bar, text="🌳切此号施肥", command=self._toggle_daily_account_fertilize).pack(side="left", padx=2)
+        ttk.Button(d_bar, text="✅全选", command=lambda: self._set_all_daily_accounts(True)).pack(side="left", padx=2)
+        ttk.Button(d_bar, text="❌全不选", command=lambda: self._set_all_daily_accounts(False)).pack(side="left", padx=1)
+
+        self.tree_daily_accounts = ttk.Treeview(
+            self.sec_daily_accs.body,
+            columns=("name", "user", "enabled", "fert", "status"),
+            show="headings",
+            height=7,
+        )
+        for col, title, w in [
+            ("name", "账号备注", 76),
+            ("user", "7k7k账号", 86),
+            ("enabled", "参与签到", 56),
+            ("fert", "施肥公会树", 66),
+            ("status", "执行状态", 76),
+        ]:
+            self.tree_daily_accounts.heading(col, text=title)
+            self.tree_daily_accounts.column(col, width=w, anchor="center")
+        self.tree_daily_accounts.pack(fill="both", expand=True, pady=2)
+        self.tree_daily_accounts.bind("<Double-1>", lambda _: self._toggle_daily_account_enabled())
+
+        # 折叠框 2：入口点位微调（已内置 1080p/2K/4K 自适应默认坐标，通常免录）
+        self.sec_daily_pts = self._make_section(
+            tab,
+            "📍 入口点位微调（已内置全分辨率默认坐标，通常免录）",
+            expanded=False,
+            summary="内置默认已就绪",
+            pady=(2, 2),
+        )
+        self.lbl_daily_pts = ttk.Label(self.sec_daily_pts.body, text="", font=("Microsoft YaHei", 8))
+        self.lbl_daily_pts.pack(anchor="w", pady=1)
+        dprow = ttk.Frame(self.sec_daily_pts.body)
+        dprow.pack(fill="x", pady=2)
+        ttk.Button(dprow, text="📍重录每日签到", command=lambda: self._switch_pick_mode("pick_daily_checkin")).pack(side="left", padx=1)
+        ttk.Button(dprow, text="📍重录VIP签到", command=lambda: self._switch_pick_mode("pick_daily_vip")).pack(side="left", padx=1)
+        ttk.Button(dprow, text="📍重录公会", command=lambda: self._switch_pick_mode("pick_daily_guild")).pack(side="left", padx=1)
+        ttk.Button(dprow, text="↺恢复内置", command=self._reset_daily_custom_uv).pack(side="right", padx=1)
+        ttk.Label(
+            self.sec_daily_pts.body,
+            text="说明：每日签到按系统当天几号自动定位月历格；施肥任务通过右侧详情识字动态定位【茁壮成长的大树】，不受字体颜色和上方会长任务数量影响。",
+            font=("Microsoft YaHei", 8),
+            wraplength=390,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 1))
+
+        self._reload_daily_accounts_tree()
+        self._refresh_daily_pts_label()
+
+    # ---- Zone 5: 独立【⚙ 系统设置】统一配置弹窗（高分屏 DPI 自适应，绝不裁切挤压） ----
     def _get_dpi_scale(self) -> float:
         try:
             return max(1.0, min(2.25, float(self.root.winfo_fpixels("1i")) / 96.0))
@@ -6283,6 +7260,9 @@ class MeishiBotGUI:
             "pick_login_pass": "📍密码输入框",
             "pick_login_submit": "📍登录按钮",
             "add_login_after": "➕进服点击",
+            "pick_daily_checkin": "📍主城每日签到图标",
+            "pick_daily_vip": "📍主城VIP签到图标",
+            "pick_daily_guild": "📍主城公会图标",
         }
         if hasattr(self, "var_pick_mode_disp"):
             self.var_pick_mode_disp.set(f"当前模式：{mode_labels.get(mode, mode)}")
@@ -6308,6 +7288,9 @@ class MeishiBotGUI:
             "pick_login_pass": "已切换为【设定7k7k密码输入框】：请直接左键点击左侧登录画面中的【密码输入框】！",
             "pick_login_submit": "已切换为【设定7k7k登录按钮】：请直接左键点击左侧登录画面中的【登录按钮】！",
             "add_login_after": "已切换为【添加登录后进服点】：请左键点击登录成功后需要点击的【进入游戏/区服】位置！",
+            "pick_daily_checkin": "已切换为【重录主城每日签到入口】：请左键点击左侧主城顶栏的【每日签到】图标！",
+            "pick_daily_vip": "已切换为【重录主城VIP签到入口】：请左键点击左侧主城顶栏的【VIP签到】图标！",
+            "pick_daily_guild": "已切换为【重录主城公会入口】：请左键点击左侧主城底栏的【公会】图标！",
         }
         if mode in hints:
             self.log(hints[mode])
@@ -6581,21 +7564,221 @@ class MeishiBotGUI:
             self.lbl_hwnd.config(text=f"当前绑定{tag} HWND: {self.hwnd} ({get_class_name(self.hwnd)})")
             self.refresh_preview()
 
-    def toggle_stealth(self):
-        """一键开启/关闭全部已打开游戏浏览器窗口的【隐身透明 + 鼠标穿透 + 沉底】（兼容单开与双号/多号多开！）"""
+    @staticmethod
+    def _is_root_stealthed(root_h: int) -> bool:
+        if not root_h or not user32.IsWindow(root_h):
+            return False
+        ex = user32.GetWindowLongW(root_h, GWL_EXSTYLE)
+        return bool((ex & WS_EX_TRANSPARENT) and (ex & WS_EX_LAYERED))
+
+    def _should_account_be_stealthed(self, acc_id: str = "") -> bool:
+        aid = str(acc_id or "")
+        if aid and aid in self._account_stealth_wanted:
+            return True
         if self._stealth_active:
-            entries = list(self._stealth_entries)
-            if not entries and self._stealth_root_hwnd:
-                entries = [(self._stealth_root_hwnd, self._stealth_orig_exstyle)]
+            if aid and aid in self._account_stealth_exempt:
+                return False
+            return True
+        if bool(self.config.get("new_browser_auto_stealth", False)):
+            if aid and aid in self._account_stealth_exempt:
+                return False
+            return True
+        return False
+
+    def _apply_stealth_to_root(self, root_h: int, fallback_fg: int = 0) -> bool:
+        """统一将指定游戏浏览器顶层窗最大化(若尚未全屏)并切入彻底隐身，登记到托管表以保证随时完整恢复"""
+        if not root_h or not user32.IsWindow(root_h):
+            return False
+        if not fallback_fg:
+            try:
+                fallback_fg = get_root_window(self.root.winfo_id())
+            except Exception:
+                fallback_fg = 0
+        # 若窗口刚启动尚未展开到屏幕全宽，先确保最大化尺寸再隐身，避免坐标被锁成小窗！
+        try:
+            pw = user32.GetSystemMetrics(0)
+            rl, _, rr, _ = get_window_rect(root_h)
+            if (not self._is_root_stealthed(root_h)) and (not user32.IsZoomed(root_h)) and (rr - rl) < max(600, pw - 120):
+                user32.ShowWindow(root_h, SW_MAXIMIZE)
+                time.sleep(0.20)
+        except Exception:
+            pass
+        pre_saved = self._stealth_saved_map.get(root_h) or self._temp_stealth_saved.get(root_h)
+        ok, saved = set_window_stealth(root_h, True, pre_saved, fallback_fg=fallback_fg)
+        if ok:
+            self._stealth_saved_map[root_h] = saved
+            if not any(rh == root_h for rh, _ in self._stealth_entries):
+                self._stealth_entries.append((root_h, saved))
+            return True
+        return False
+
+    def _restore_stealth_for_root(self, root_h: int) -> bool:
+        """精准恢复单个游戏浏览器顶层窗的正常显示与鼠标操作，不影响其他账号隐身"""
+        if not root_h or not user32.IsWindow(root_h):
+            self._stealth_saved_map.pop(root_h, None)
+            self._stealth_entries = [(rh, st) for rh, st in self._stealth_entries if rh != root_h]
+            return False
+        saved = self._stealth_saved_map.pop(root_h, None)
+        if saved is None:
+            for rh, st in self._stealth_entries:
+                if rh == root_h:
+                    saved = st
+                    break
+        if saved is None:
+            saved = self._temp_stealth_saved.pop(root_h, None)
+        else:
+            self._temp_stealth_saved.pop(root_h, None)
+        self._stealth_entries = [(rh, st) for rh, st in self._stealth_entries if rh != root_h]
+        ok, _ = set_window_stealth(root_h, False, saved)
+        return bool(ok)
+
+    def _save_new_browser_behavior(self):
+        if hasattr(self, "var_new_browser_send_bottom"):
+            self.config["new_browser_send_bottom"] = bool(self.var_new_browser_send_bottom.get())
+        if hasattr(self, "var_new_browser_auto_stealth"):
+            self.config["new_browser_auto_stealth"] = bool(self.var_new_browser_auto_stealth.get())
+        self.save_config(silent=True)
+
+    def _toggle_selected_account_stealth(self):
+        """在【2.账号管理】中单独切换当前选中账号的隐身/显示状态（绝不影响其他多开账号！）"""
+        acc, idx = self._get_selected_account()
+        if not acc:
+            messagebox.showinfo("提示", "请先在账号列表中选中一个账号！")
+            return
+        acc_id = acc.get("id") or ""
+        acc_name = acc.get("name", "当前账号")
+        hwnd = self._find_hwnd_for_account(acc)
+        root_h = get_root_window(hwnd) if (hwnd and user32.IsWindow(hwnd)) else 0
+        if root_h and user32.IsWindow(root_h):
+            if self._is_root_stealthed(root_h):
+                self._account_stealth_wanted.discard(acc_id)
+                if self._stealth_active or bool(self.config.get("new_browser_auto_stealth", False)):
+                    self._account_stealth_exempt.add(acc_id)
+                self._restore_stealth_for_root(root_h)
+                self.log(f"👁 已单独恢复账号【{acc_name}】浏览器的正常显示（不影响其他账号）。")
+            else:
+                self._account_stealth_exempt.discard(acc_id)
+                self._account_stealth_wanted.add(acc_id)
+                if self._apply_stealth_to_root(root_h):
+                    self.log(f"👻 已单独将账号【{acc_name}】浏览器设为彻底隐身（不影响其他账号）。")
+        else:
+            # 账号当前离线：允许预先切换该号的“开窗即隐身”标记
+            if acc_id in self._account_stealth_wanted:
+                self._account_stealth_wanted.discard(acc_id)
+                self.log(f"👁 已取消账号【{acc_name}】的预设自动隐身。")
+            else:
+                self._account_stealth_exempt.discard(acc_id)
+                self._account_stealth_wanted.add(acc_id)
+                self.log(f"👻 账号【{acc_name}】当前离线，已预设【开窗自动隐身】（启动浏览器后自动静默隐身）。")
+        self._last_acc_status_sig = None
+        self._reload_accounts_tree()
+
+    def _collect_account_online_map(self) -> dict:
+        """
+        轻量扫描当前所有存活的账号浏览器窗口，返回 {acc_id: (root_hwnd, is_stealthed)}。
+        顺带检查是否有新开启的浏览器需要按全局 F10 或单号隐身策略自动隐身。
+        """
+        accs = self.config.get("accounts", [])
+        prof_to_acc = {}
+        for a in accs:
+            pk = _safe_profile_dirname(a.get("profile_dir") or a.get("id") or "").lower()
+            if pk:
+                prof_to_acc[pk] = a
+        res = {}
+        my_root = 0
+        try:
+            my_root = get_root_window(self.root.winfo_id())
+        except Exception:
+            pass
+        cands = find_fcbrowser_windows(self._get_profile_to_name_map())
+        seen_roots = set()
+        for h, _, _, pkey in cands:
+            rh = get_root_window(h)
+            if not rh or rh == my_root or rh in seen_roots or not user32.IsWindow(rh):
+                continue
+            pn = _get_proc_name_by_hwnd(rh)
+            if not (("ffbrowser" in pn) or ("fcbrowser" in pn) or ("flashplayer" in pn)) or _is_non_game_proc(pn):
+                continue
+            seen_roots.add(rh)
+            acc = prof_to_acc.get(pkey)
+            aid = acc.get("id", "") if acc else ""
+            # 若全局 F10 隐身或该账号独立隐身已开启，且新出现的窗口尚未隐身（不在自动登录临时托管中），立刻自动隐身！
+            is_st = self._is_root_stealthed(rh)
+            if (not is_st) and (aid not in self._logging_in_accounts):
+                if (aid and self._should_account_be_stealthed(aid)) or ((not aid) and self._stealth_active):
+                    if self._apply_stealth_to_root(rh):
+                        is_st = True
+            if aid:
+                res[aid] = (rh, is_st)
+        # 清理已关闭窗口的残留记录
+        dead_roots = [rh for rh in list(self._stealth_saved_map.keys()) if not user32.IsWindow(rh)]
+        for rh in dead_roots:
+            self._stealth_saved_map.pop(rh, None)
+        if dead_roots:
+            self._stealth_entries = [(rh, st) for rh, st in self._stealth_entries if rh not in dead_roots]
+        return res
+
+    def _sync_accounts_online_and_stealth(self, force_redraw: bool = False):
+        if not getattr(self, "_alive", True):
+            return
+        try:
+            online_map = self._collect_account_online_map()
+            accs = self.config.get("accounts", [])
+            sig = []
+            for a in accs:
+                aid = a.get("id", "")
+                if aid in online_map:
+                    _, is_st = online_map[aid]
+                    st = "stealth" if is_st else "online"
+                elif aid in self._account_stealth_wanted:
+                    st = "offline_stealth"
+                else:
+                    st = "offline"
+                sig.append((aid, st))
+            sig_t = tuple(sig)
+            if force_redraw or sig_t != self._last_acc_status_sig:
+                self._last_acc_status_sig = sig_t
+                self._reload_accounts_tree(online_map=online_map)
+        except Exception:
+            pass
+
+    def _start_account_status_watcher(self):
+        """每 1.2 秒极轻巡检一次账号在线/离线/隐身状态，并对全局隐身期间新开的浏览器自动套用隐身"""
+        def _tick():
+            if not getattr(self, "_alive", True):
+                return
+            self._sync_accounts_online_and_stealth(force_redraw=False)
+            if getattr(self, "_alive", True):
+                try:
+                    self.root.after(1200, _tick)
+                except Exception:
+                    pass
+        try:
+            self.root.after(900, _tick)
+        except Exception:
+            pass
+
+    def toggle_stealth(self):
+        """一键开启/关闭全局隐身托管（兼容单开、多开、单号独立隐身以及隐身开启后新开浏览器自动隐身！）"""
+        if self._stealth_active:
             restored = 0
-            for rh, st in entries:
-                ok, _ = set_window_stealth(rh, False, st)
-                if ok:
+            to_restore = []
+            seen = set()
+            for rh, st in list(self._stealth_entries) + list(self._stealth_saved_map.items()):
+                if rh and rh not in seen:
+                    seen.add(rh)
+                    to_restore.append((rh, st))
+            if not to_restore and self._stealth_root_hwnd:
+                to_restore.append((self._stealth_root_hwnd, self._stealth_orig_exstyle))
+            for rh, st in to_restore:
+                if self._restore_stealth_for_root(rh):
                     restored += 1
             self._stealth_active = False
             self._stealth_root_hwnd = 0
             self._stealth_orig_exstyle = None
             self._stealth_entries = []
+            self._account_stealth_wanted.clear()
+            self._account_stealth_exempt.clear()
             if self._widget_alive(getattr(self, "btn_stealth", None)):
                 self.btn_stealth.config(
                     text="👻 隐身(F10)",
@@ -6603,7 +7786,8 @@ class MeishiBotGUI:
                     activebackground=self._cur_theme()["stealth_bg"],
                 )
             self._refresh_settings_badge()
-            self.log(f"👁 已恢复 {restored} 个游戏浏览器窗口的正常显示与鼠标操作。")
+            self._sync_accounts_online_and_stealth(force_redraw=True)
+            self.log(f"👁 已关闭全局隐身，恢复了 {restored} 个游戏浏览器窗口的正常显示与鼠标操作。")
         else:
             if not self.hwnd or not user32.IsWindow(self.hwnd):
                 self._refresh_window_list()
@@ -6629,16 +7813,11 @@ class MeishiBotGUI:
                     if not _is_non_game_proc(pn_cur):
                         root_set.append(cur_r)
 
-            if not root_set:
-                messagebox.showwarning("提示", "尚未检测到游戏浏览器窗口，请先打开游戏或按 F8 锁定！")
-                return
-
-            # 若所有现有游戏浏览器窗口实际上处于上次残留的隐身穿透态（不在自动登录中），优先一键救回显示而非重复隐身！
-            if not self._logging_in_accounts:
+            # 若所有现有游戏浏览器窗口实际上处于上次崩溃残留的隐身态（且不在托管表中、不在自动登录中），优先一键救回显示！
+            if root_set and (not self._logging_in_accounts):
                 orphan_roots = [
                     rh for rh in root_set
-                    if (user32.GetWindowLongW(rh, GWL_EXSTYLE) & WS_EX_TRANSPARENT)
-                    and (user32.GetWindowLongW(rh, GWL_EXSTYLE) & WS_EX_LAYERED)
+                    if self._is_root_stealthed(rh) and (rh not in self._stealth_saved_map)
                 ]
                 if orphan_roots and len(orphan_roots) == len(root_set):
                     rescued_cnt = 0
@@ -6646,31 +7825,33 @@ class MeishiBotGUI:
                         ok, _ = set_window_stealth(rh, False, self._temp_stealth_saved.pop(rh, None), keep_behind=False)
                         if ok:
                             rescued_cnt += 1
+                    self._sync_accounts_online_and_stealth(force_redraw=True)
                     self.log(f"👁 检测到 {rescued_cnt} 个残留隐身的浏览器窗口，已为您直接恢复正常显示！")
                     return
 
-            entries = []
+            self._account_stealth_exempt.clear()
+            stealthed_cnt = 0
             for rh in root_set:
-                pre_saved = self._temp_stealth_saved.get(rh)
-                ok, saved = set_window_stealth(rh, True, pre_saved)
-                if ok:
-                    entries.append((rh, saved))
+                if self._apply_stealth_to_root(rh, fallback_fg=my_root):
+                    stealthed_cnt += 1
 
-            if entries:
-                self._stealth_active = True
-                self._stealth_entries = entries
-                self._stealth_root_hwnd = entries[0][0]
-                self._stealth_orig_exstyle = entries[0][1]
-                if self._widget_alive(getattr(self, "btn_stealth", None)):
-                    self.btn_stealth.config(
-                        text="👁 恢复(F10)",
-                        bg=self._cur_theme()["stealth_on_bg"],
-                        activebackground=self._cur_theme()["stealth_on_bg"],
-                    )
-                self._refresh_settings_badge()
-                self.log(f"👻 已将全部 {len(entries)} 个游戏浏览器窗口设为【彻底隐身 + 鼠标穿透】！随时按 F10 或关闭本程序自动恢复。")
+            # 即使此刻还没打开任何浏览器，也允许先开启【全局隐身托管】：之后新打开的任意游戏浏览器都会自动隐身！
+            self._stealth_active = True
+            if self._stealth_entries:
+                self._stealth_root_hwnd = self._stealth_entries[0][0]
+                self._stealth_orig_exstyle = self._stealth_entries[0][1]
+            if self._widget_alive(getattr(self, "btn_stealth", None)):
+                self.btn_stealth.config(
+                    text="👁 恢复(F10)",
+                    bg=self._cur_theme()["stealth_on_bg"],
+                    activebackground=self._cur_theme()["stealth_on_bg"],
+                )
+            self._refresh_settings_badge()
+            self._sync_accounts_online_and_stealth(force_redraw=True)
+            if stealthed_cnt > 0:
+                self.log(f"👻 已将全部 {stealthed_cnt} 个游戏浏览器窗口设为彻底隐身（后续新开浏览器也将自动隐身）！按 F10 恢复。")
             else:
-                self.log("⚠ 隐身穿透开启失败，请先重新按 F8 绑定游戏窗口。")
+                self.log("👻 已开启【全局隐身托管】：当前暂无已开窗口，之后新启动的游戏浏览器将全部自动隐身！按 F10 关闭。")
 
     def _start_hotkey_listener(self):
         VK_F8, VK_F10, VK_F11 = 0x77, 0x79, 0x7A
@@ -7629,6 +8810,27 @@ class MeishiBotGUI:
                 self._refresh_login_pts_label()
                 self.save_config()
                 self.log(f"✅ 已添加登录后进服点：【{name}】({gx}, {gy})")
+
+        elif mode in ("pick_daily_checkin", "pick_daily_vip", "pick_daily_guild"):
+            d_map = {
+                "pick_daily_checkin": ("lobby_checkin", "主城【每日签到】入口"),
+                "pick_daily_vip": ("lobby_vip", "主城【VIP签到】入口"),
+                "pick_daily_guild": ("lobby_guild", "主城【公会】入口"),
+            }
+            dk, dlabel = d_map[mode]
+            vp = self._detect_live_game_viewport_for_hwnd(self.hwnd, CAPTURER) if (self.hwnd and user32.IsWindow(self.hwnd)) else None
+            if not vp or len(vp) != 4:
+                vp = [0, 0, max(1, self.orig_w), max(1, self.orig_h)]
+            vw = max(1.0, float(vp[2] - vp[0]))
+            vh = max(1.0, float(vp[3] - vp[1]))
+            u_val = max(0.0, min(1.0, (gx - vp[0]) / vw))
+            v_val = max(0.0, min(1.0, (gy - vp[1]) / vh))
+            dcfg = self._get_daily_cfg()
+            dcfg.setdefault("custom_uv", {})[dk] = [round(u_val, 4), round(v_val, 4)]
+            self.click_pick_mode.set("test_click")
+            self._refresh_daily_pts_label()
+            self.save_config()
+            self.log(f"✅ 已重录{dlabel}：({gx}, {gy}) → 归一化 ({u_val:.4f}, {v_val:.4f})（全分辨率自适应生效）")
 
     def _on_canvas_right_down(self, event):
         self.drag_start = (event.x, event.y)
@@ -8829,9 +10031,14 @@ class MeishiBotGUI:
         self.save_config()
         self.log("已清空登录后进服点击步骤。")
 
-    def _reload_accounts_tree(self):
+    def _reload_accounts_tree(self, online_map: dict = None):
         if not hasattr(self, "tree_accounts"):
             return
+        if online_map is None:
+            try:
+                online_map = self._collect_account_online_map()
+            except Exception:
+                online_map = {}
         prev_sw = self._switching_account
         self._switching_account = True
         try:
@@ -8842,25 +10049,40 @@ class MeishiBotGUI:
                 running_ids = set(self._active_runs.keys())
             sel_iid = None
             role_disp = {"host": "👑房主", "member": "🙋队员", "solo": "单刷"}
+            online_cnt = 0
+            stealth_cnt = 0
             for i, a in enumerate(accs):
                 if "role" not in a:
                     a["role"] = "host" if i == 0 else "member"
                 if "team_enabled" not in a:
                     a["team_enabled"] = (i < 2)
+                aid = a.get("id", "")
+                if aid in online_map:
+                    online_cnt += 1
+                    _, is_st = online_map[aid]
+                    if is_st:
+                        stealth_cnt += 1
+                        st_txt = "👻 隐身"
+                    else:
+                        st_txt = "🟢 在线"
+                elif aid in self._account_stealth_wanted:
+                    st_txt = "👻 离线(隐)"
+                else:
+                    st_txt = "⚫ 离线"
                 pwd_status = "🔒已存" if a.get("password_enc") else "未填"
                 r_txt = role_disp.get(a.get("role", "member"), "🙋队员")
                 t_txt = "✅" if a.get("team_enabled", False) else "—"
                 p_txt = "🧲" if a.get("auto_pickup", False) else "—"
                 disp_name = a.get("name", "")
-                if a.get("id", "") in running_ids:
-                    disp_name = f"🟢 {disp_name}"
+                if aid in running_ids:
+                    disp_name = f"⚔ {disp_name}"
                 ztag = "even" if (i % 2 == 1) else "odd"
                 iid = self.tree_accounts.insert(
                     "", "end",
-                    values=(disp_name, a.get("username", ""), r_txt, t_txt, p_txt, pwd_status),
+                    values=(disp_name, st_txt, a.get("username", ""), r_txt, t_txt, p_txt, pwd_status),
                     tags=(ztag,),
                 )
-                if a.get("id") == active_id:
+                if aid == active_id:
                     sel_iid = iid
             children = self.tree_accounts.get_children()
             if sel_iid:
@@ -8868,8 +10090,15 @@ class MeishiBotGUI:
             elif children:
                 self.tree_accounts.selection_set(children[0])
                 self.config["active_account_id"] = accs[0].get("id", "")
+            if hasattr(self, "sec_accounts") and self._widget_alive(self.sec_accounts):
+                st_suf = f" · 隐身 {stealth_cnt}" if stealth_cnt > 0 else ""
+                self.sec_accounts.set_summary(f"在线 {online_cnt}/{len(accs)}{st_suf}")
         finally:
             self._switching_account = prev_sw
+        if hasattr(self, "_refresh_stage_plan_team_dropdowns"):
+            self._refresh_stage_plan_team_dropdowns()
+        if hasattr(self, "_reload_daily_accounts_tree"):
+            self._reload_daily_accounts_tree()
 
     def _cycle_account_role(self):
         acc, idx = self._get_selected_account()
@@ -9334,9 +10563,14 @@ class MeishiBotGUI:
         except Exception:
             pass
 
+        prof_slug = _safe_profile_dirname(acc.get("profile_dir") or acc.get("id") or "acc_1")
+        slot_m = re.search(r"(\d+)$", prof_slug)
+        preferred_slot = max(0, int(slot_m.group(1)) - 1) if slot_m else 0
+        cdp_port = _CDP_MANAGER.allocate_port(prof_dir, preferred_slot=preferred_slot)
         cmd = [
             exe,
             f"--user-data-dir={prof_dir}",
+            f"--remote-debugging-port={cdp_port}",
             "--no-proxy-server",
             "--start-maximized",
             "--no-first-run",
@@ -9351,29 +10585,65 @@ class MeishiBotGUI:
             url,
         ]
         try:
-            proc = subprocess.Popen(cmd)
-            self.log(f"🚀 已启动账号【{acc['name']}】的独立 FFBrowser（目录: ff_profiles/{os.path.basename(prof_dir)}，已屏蔽默认浏览器提示条 + 自动最大化）！")
+            acc_id_l = acc.get("id") or ""
+            want_stealth_l = self._should_account_be_stealthed(acc_id_l)
+            want_bottom_l = bool(self.config.get("new_browser_send_bottom", True))
+            fg_before = user32.GetForegroundWindow()
+            si = None
+            if want_stealth_l or want_bottom_l:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = SW_SHOWNOACTIVATE
+            proc = subprocess.Popen(cmd, startupinfo=si)
+            _CDP_MANAGER.register_launch(proc.pid, prof_dir, cdp_port)
+            mode_tag = "自动隐身" if want_stealth_l else ("默认沉底不盖屏" if want_bottom_l else "自动最大化")
+            self.log(
+                f"🚀 已启动账号【{acc['name']}】的独立 FFBrowser（目录: ff_profiles/{os.path.basename(prof_dir)}，"
+                f"CDP零抢焦点端口:{cdp_port}，{mode_tag}）！"
+            )
 
-            def _ensure_max(pid_target=proc.pid):
-                for _ in range(14):
-                    time.sleep(0.4)
-                    found_h = []
-                    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
+            def _ensure_max(pid_target=proc.pid, fg_prev=fg_before, acc_obj=acc):
+                aid_t = acc_obj.get("id") or ""
+                for _ in range(75):
+                    time.sleep(0.08)
+                    root_h = 0
+                    # 优先按账号独立目录匹配（兼容 FFBrowser 启动器拉起子进程导致 PID 变化！）
+                    cand_h = self._find_hwnd_for_account(acc_obj)
+                    if cand_h and user32.IsWindow(cand_h):
+                        root_h = get_root_window(cand_h)
+                    if not root_h:
+                        found_h = []
+                        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
 
-                    def _cb(h, __):
-                        if user32.IsWindowVisible(h):
-                            p = wintypes.DWORD()
-                            user32.GetWindowThreadProcessId(h, ctypes.byref(p))
-                            if p.value == pid_target and "Chrome_WidgetWin" in get_class_name(h):
-                                found_h.append(h)
-                        return 1
+                        def _cb(h, __):
+                            if user32.IsWindowVisible(h):
+                                p = wintypes.DWORD()
+                                user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+                                if p.value == pid_target and "Chrome_WidgetWin" in get_class_name(h):
+                                    found_h.append(int(h))
+                            return 1
 
-                    user32.EnumWindows(WNDENUMPROC(_cb), 0)
-                    if found_h:
-                        user32.ShowWindow(found_h[0], SW_MAXIMIZE)
+                        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+                        if found_h:
+                            root_h = found_h[0]
+                    if root_h and user32.IsWindow(root_h):
+                        if self._should_account_be_stealthed(aid_t):
+                            self._apply_stealth_to_root(root_h, fallback_fg=fg_prev)
+                        elif bool(self.config.get("new_browser_send_bottom", True)):
+                            user32.ShowWindow(root_h, SW_MAXIMIZE)
+                            time.sleep(0.06)
+                            user32.SetWindowPos(root_h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                            if fg_prev and fg_prev != root_h and user32.IsWindow(fg_prev):
+                                try:
+                                    user32.SetForegroundWindow(fg_prev)
+                                except Exception:
+                                    pass
+                        else:
+                            user32.ShowWindow(root_h, SW_MAXIMIZE)
+                        self.root.after(0, lambda: self._sync_accounts_online_and_stealth(force_redraw=True))
                         if auto_switch_ui:
-                            time.sleep(0.5)
-                            self.root.after(0, lambda a=acc: self._switch_to_account_window(a, warn_if_missing=False))
+                            time.sleep(0.45)
+                            self.root.after(0, lambda a=acc_obj: self._switch_to_account_window(a, warn_if_missing=False))
                         return
 
             threading.Thread(target=_ensure_max, daemon=True).start()
@@ -9397,6 +10667,7 @@ class MeishiBotGUI:
         root_pid = 0
         if hwnd and user32.IsWindow(hwnd):
             root_h = user32.GetAncestor(hwnd, 2) or hwnd
+            _CDP_MANAGER.invalidate(root_h)
             p = wintypes.DWORD()
             user32.GetWindowThreadProcessId(root_h, ctypes.byref(p))
             root_pid = int(p.value or 0)
@@ -9603,7 +10874,7 @@ class MeishiBotGUI:
         return False, False, ""
 
     def _dismiss_home_notice_popup(self, hwnd: int, screen: Image.Image = None, token=None, ctx=None) -> bool:
-        """关闭主城【系统提示 / 防沉迷】弹窗，并二次校验确保真正关掉"""
+        """关闭主城【系统提示 / 防沉迷】弹窗，按 16:10 游戏画布全分辨率自适应定位并带 OCR 兜底与二次校验"""
         if not hwnd or not user32.IsWindow(hwnd):
             return False
         cap = self._ctx_cap(ctx)
@@ -9612,19 +10883,33 @@ class MeishiBotGUI:
         if scr is None:
             return False
         sw, sh = scr.size
-        # 【确定】按钮中心 (2560x1366 下实测约 1196, 752) 与右上角红色关闭按钮兜底 (1572, 414)
-        ok_x, ok_y = int(round(1196 * sw / 2560.0)), int(round(752 * sh / 1366.0))
-        close_x, close_y = int(round(1572 * sw / 2560.0)), int(round(414 * sh / 1366.0))
-        for try_i in range(2):
+        # 按 16:10 真实游戏画布等比换算（彻底修复 2560x1460 自动隐藏任务栏下按 sh/1366 纵坐标偏低 52px 点空的问题！）
+        vp_cache = {}
+        ok_x, ok_y = self._scale_xy_by_ref_vp(1176, 722, BUILTIN_STAGE_REF_VP, hwnd, cap, vp_cache=vp_cache)
+        close_x, close_y = self._scale_xy_by_ref_vp(1488, 435, BUILTIN_STAGE_REF_VP, hwnd, cap, vp_cache=vp_cache)
+        for try_i in range(3):
             if not self._is_active(token):
                 return False
             if try_i == 0:
                 bg_click(hwnd, ok_x, ok_y)
+            elif try_i == 1:
+                # 若文本行数不同导致【确定】微偏，用离线 OCR 在弹窗中段精准定位【确定】按钮中心
+                cur_scr = cap.capture_full(hwnd) or scr
+                if cur_scr is not None:
+                    mx0, my0 = int(cur_scr.width * 0.30), int(cur_scr.height * 0.42)
+                    mx1, my1 = int(cur_scr.width * 0.70), int(cur_scr.height * 0.78)
+                    f_ok, fx, fy, _ = ocr_find_text_winrt(cur_scr.crop((mx0, my0, mx1, my1)), "确定", timeout=3.5)
+                    if f_ok:
+                        bg_click(hwnd, mx0 + fx, my0 + fy)
+                    else:
+                        bg_click(hwnd, ok_x, ok_y)
+                else:
+                    bg_click(hwnd, ok_x, ok_y)
             else:
-                bg_click(hwnd, ok_x, ok_y)
-                time.sleep(0.15)
                 bg_click(hwnd, close_x, close_y)
-            self._sleep_interruptible(1.2, token)
+                time.sleep(0.15)
+                bg_click(hwnd, ok_x, ok_y)
+            self._sleep_interruptible(1.1, token)
             scr2 = cap.capture_full(hwnd)
             if scr2 is None:
                 break
@@ -9649,6 +10934,22 @@ class MeishiBotGUI:
                     return True
             return False
 
+    def _can_auto_launch_and_login(self, acc: dict):
+        """检查指定账号是否具备【启动刷关时自动开启 FFBrowser 并后台登录】的条件，返回 (ok, reason)"""
+        if not isinstance(acc, dict):
+            return False, "未添加或选中账号"
+        exe = detect_ffbrowser_exe(self.config.get("ffbrowser_path", ""))
+        if not exe:
+            return False, "未找到 FFBrowser.exe（请先在【2.账号管理】选择浏览器）"
+        username = (acc.get("username") or "").strip()
+        password = decrypt_secret(acc.get("password_enc", ""))
+        if not username or not password:
+            return False, f"账号【{acc.get('name', '未命名')}】尚未填写用户名或密码"
+        pts = self._get_login_points()
+        if not (pts.get("user_xy") and pts.get("pass_xy") and pts.get("submit_xy")):
+            return False, "尚未录入自动登录坐标（账号框/密码框/登录钮）"
+        return True, ""
+
     def _exec_disconnect_reopen_and_relogin(
         self,
         acc: dict = None,
@@ -9657,12 +10958,13 @@ class MeishiBotGUI:
         ctx=None,
         reason: str = "",
         auto_resume_stage: bool = True,
+        startup_launch: bool = False,
     ) -> int:
         """
-        掉线与长时间断网自愈全流程（官方修复刷新后唯一最优解）：
-        关闭该账号网页窗口 → 若断网则持续等待至网络恢复 → 重启独立 FFBrowser →
+        掉线与长时间断网自愈 / 启动刷关一键自动开浏览器并登录全流程：
+        （若已有旧窗则仅关闭该账号网页窗口）→ 若断网则持续等待至网络恢复 → 启动独立 FFBrowser →
         校验页面非断网报错页 → 自动登录进服 → 二次校验登录成功（失败自动重试最多 3 轮）→
-        关系统提示 → 若当前仍在挂机刷关中则自动导航回关卡房间继续刷，若已暂停则停留在主城！
+        关系统提示 → 若当前仍在挂机刷关中且 auto_resume_stage=True 则自动导航回关卡房间继续刷，否则停留在主城！
         返回新绑定的渲染层 HWND（失败返回 0）。
         """
         if acc is None:
@@ -9671,24 +10973,26 @@ class MeishiBotGUI:
             else:
                 acc, _ = self._get_selected_account()
         if not acc:
-            self.log("⚠ 检测到掉线，但当前未绑定任何账号，无法自动关闭网页并重新登录！")
+            self.log("⚠ 当前未绑定任何账号，无法自动开启浏览器并登录！")
             return 0
         acc_id = acc.get("id") or acc.get("name", "")
         acc_name = acc.get("name", "当前账号")
         pfx = self._ctx_prefix(ctx)
         if acc_id in self._reopening_accounts:
-            self.log(f"{pfx}⏳ 账号【{acc_name}】正在执行重开重登中，跳过重复触发。")
+            self.log(f"{pfx}⏳ 账号【{acc_name}】正在执行启动/重开登录中，跳过重复触发。")
             return old_hwnd
         now_t = time.time()
         last_t = self._account_last_reopen_ts.get(acc_id, 0.0)
-        if now_t - last_t < 5.0:
+        if (not startup_launch) and (now_t - last_t < 5.0):
             self.log(f"{pfx}⏳ 账号【{acc_name}】距离上次掉线重开不足 5 秒，暂缓重复重启。")
             return old_hwnd
         self._account_last_reopen_ts[acc_id] = now_t
         self._reopening_accounts.add(acc_id)
 
         try:
-            if token is None and not auto_resume_stage:
+            if startup_launch:
+                self.log(f"{pfx}🚀 检测到账号【{acc_name}】尚未打开游戏窗口，正在自动开启独立 FFBrowser 并后台登录进服...")
+            elif token is None and not auto_resume_stage:
                 self.log(f"{pfx}🔄 正在执行【{acc_name}】手动重开重登（关闭网页并重新登录，当前未刷关，登进后不会自动进关）...")
             else:
                 self.log(f"{pfx}🔌 检测到掉线（{reason or '连接断开'}）！正在关闭【{acc_name}】网页并准备自动重登...")
@@ -9703,13 +11007,14 @@ class MeishiBotGUI:
                 attempt += 1
                 if not self._is_active(token):
                     return 0
-                # 1. 仅关闭当前账号浏览器，绝不干扰其他多开号
-                self._close_account_browser(acc=acc, hwnd=cur_hwnd)
-                if not self._is_active(token):
-                    return 0
-                self._sleep_interruptible(1.2, token)
-                if not self._is_active(token):
-                    return 0
+                # 1. 仅关闭当前账号旧浏览器（首次一键启动且无旧窗时跳过关窗等待，秒开提速！）
+                if (not startup_launch) or attempt > 1 or (cur_hwnd and user32.IsWindow(cur_hwnd)):
+                    self._close_account_browser(acc=acc, hwnd=cur_hwnd)
+                    if not self._is_active(token):
+                        return 0
+                    self._sleep_interruptible(1.2, token)
+                    if not self._is_active(token):
+                        return 0
 
                 # 1.5 关键：断网守卫——若此时仍未恢复联网，耐心等到真正通网后再启动浏览器！
                 if not self._wait_for_network_recovery(token=token, ctx=ctx, acc_name=acc_name):
@@ -9730,7 +11035,15 @@ class MeishiBotGUI:
                     cand_h = self._find_hwnd_for_account(acc)
                     if cand_h and user32.IsWindow(cand_h):
                         root_h = user32.GetAncestor(cand_h, 2) or cand_h
-                        user32.ShowWindow(root_h, SW_MAXIMIZE)
+                        if self._should_account_be_stealthed(acc_id):
+                            if not self._is_root_stealthed(root_h):
+                                self._apply_stealth_to_root(root_h)
+                        elif bool(self.config.get("new_browser_send_bottom", True)):
+                            if not user32.IsZoomed(root_h):
+                                user32.ShowWindow(root_h, SW_MAXIMIZE)
+                            user32.SetWindowPos(root_h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                        else:
+                            user32.ShowWindow(root_h, SW_MAXIMIZE)
                         cls_c = get_class_name(cand_h)
                         if "Chrome_RenderWidgetHostHWND" in cls_c or "Flash" in cls_c:
                             new_hwnd = cand_h
@@ -9901,12 +11214,14 @@ class MeishiBotGUI:
                     if pop_fb and self._is_active(token):
                         self._dismiss_home_notice_popup(final_hwnd, screen=scr_home, token=token, ctx=ctx)
 
-                # 7. 仅当挂机刷关仍在运行中才自动返回关卡续刷；已暂停/未刷关时手动重开重登只登进主城即止，绝不私自进关！
+                # 7. 仅当挂机刷关仍在运行中且允许自动回关时才自动返回关卡续刷；
+                #    启动刷关首次自动登录 (auto_resume_stage=False) 交由主循环统一接管进关与组队同步；
+                #    已暂停/未刷关时手动重开重登只登进主城即止，绝不私自进关！
                 self._account_last_reopen_ts[acc_id] = time.time()
-                should_resume_stage = (
+                should_resume_stage = bool(auto_resume_stage) and (
                     self._is_active(token)
                     if token is not None
-                    else (bool(auto_resume_stage) and self._is_account_running(acc))
+                    else self._is_account_running(acc)
                 )
                 if should_resume_stage:
                     p_owner, _ = self._get_plan_owner_for_ctx(ctx)
@@ -10248,7 +11563,8 @@ class MeishiBotGUI:
             if temp_stealth_ok and root_h:
                 self._temp_stealth_saved.pop(root_h, None)
             if temp_stealth_ok and root_h and user32.IsWindow(root_h):
-                if self._stealth_active:
+                if self._should_account_be_stealthed(acc_id):
+                    self._stealth_saved_map[root_h] = temp_stealth_saved
                     if not any(rh == root_h for rh, _ in self._stealth_entries):
                         self._stealth_entries.append((root_h, temp_stealth_saved))
                 else:
@@ -10257,6 +11573,10 @@ class MeishiBotGUI:
                     except Exception:
                         pass
             self._logging_in_accounts.discard(acc_id)
+            try:
+                self.root.after(0, lambda: self._sync_accounts_online_and_stealth(force_redraw=True))
+            except Exception:
+                pass
 
     def _run_selected_account_login(self):
         acc, _ = self._get_selected_account()
@@ -10571,6 +11891,85 @@ class MeishiBotGUI:
         self._refresh_run_buttons(refresh_tree=False)
         self._refresh_clear_count_ui()
 
+    def _get_plan_meta(self, owner: dict = None, plan_name: str = None) -> dict:
+        """获取指定刷关计划的扩展元数据（如固定房主/固定队员账号 ID）"""
+        own = owner if isinstance(owner, dict) else self._get_plan_owner()
+        plans = own.get("stage_plans") or {"默认计划": []}
+        pname = (plan_name or own.get("active_stage_plan") or next(iter(plans.keys()))).strip()
+        meta_map = own.setdefault("stage_plan_meta", {})
+        if not isinstance(meta_map, dict):
+            meta_map = {}
+            own["stage_plan_meta"] = meta_map
+        m = meta_map.setdefault(pname, {})
+        if not isinstance(m, dict):
+            m = {}
+            meta_map[pname] = m
+        m.setdefault("host_acc_id", "")
+        m.setdefault("member_acc_id", "")
+        return m
+
+    def _resolve_plan_team_binding(self, owner: dict = None, plan_name: str = None):
+        """解析指定刷关计划绑定的固定房主与固定队员账号对象，返回 (host_acc_or_None, member_acc_or_None)"""
+        meta = self._get_plan_meta(owner=owner, plan_name=plan_name)
+        hid = str(meta.get("host_acc_id") or "").strip()
+        mid = str(meta.get("member_acc_id") or "").strip()
+        accounts = self.config.get("accounts") or []
+        h_acc = next((a for a in accounts if a.get("id") == hid), None) if hid else None
+        m_acc = next((a for a in accounts if a.get("id") == mid), None) if mid else None
+        if h_acc is not None and m_acc is not None and h_acc.get("id") == m_acc.get("id"):
+            m_acc = None
+        return h_acc, m_acc
+
+    def _refresh_stage_plan_team_dropdowns(self, owner: dict = None, plan_name: str = None):
+        if not (hasattr(self, "plan_host_combo") and hasattr(self, "plan_member_combo")):
+            return
+        accounts = self.config.get("accounts") or []
+        lbl_to_id = {"(跟随账号管理)": ""}
+        id_to_lbl = {"": "(跟随账号管理)"}
+        vals = ["(跟随账号管理)"]
+        for acc in accounts:
+            aid = str(acc.get("id") or "")
+            nm = str(acc.get("name") or aid or "未命名")
+            lbl = nm
+            if lbl in lbl_to_id:
+                lbl = f"{nm} ({acc.get('username') or aid[-4:]})"
+            lbl_to_id[lbl] = aid
+            id_to_lbl[aid] = lbl
+            vals.append(lbl)
+        self._plan_team_acc_map = lbl_to_id
+        self.plan_host_combo["values"] = vals
+        self.plan_member_combo["values"] = vals
+        meta = self._get_plan_meta(owner=owner, plan_name=plan_name)
+        hid = str(meta.get("host_acc_id") or "")
+        mid = str(meta.get("member_acc_id") or "")
+        self.var_plan_host_acc.set(id_to_lbl.get(hid, "(跟随账号管理)"))
+        self.var_plan_member_acc.set(id_to_lbl.get(mid, "(跟随账号管理)"))
+
+    def _on_plan_team_bind_change(self, which: str = "host"):
+        owner = self._get_plan_owner()
+        act_name = owner.get("active_stage_plan") or "默认计划"
+        meta = self._get_plan_meta(owner=owner, plan_name=act_name)
+        acc_map = getattr(self, "_plan_team_acc_map", {"(跟随账号管理)": ""})
+        hid = acc_map.get(self.var_plan_host_acc.get(), "")
+        mid = acc_map.get(self.var_plan_member_acc.get(), "")
+        if hid and mid and hid == mid:
+            if which == "host":
+                mid = ""
+                self.var_plan_member_acc.set("(跟随账号管理)")
+                self.log("⚠ 固定房主与固定队员不能设为同一账号，已自动将固定队员重置为【跟随账号管理】。")
+            else:
+                hid = ""
+                self.var_plan_host_acc.set("(跟随账号管理)")
+                self.log("⚠ 固定队员与固定房主不能设为同一账号，已自动将固定房主重置为【跟随账号管理】。")
+        meta["host_acc_id"] = hid
+        meta["member_acc_id"] = mid
+        self.save_config(silent=True)
+        self._refresh_stage_plan_ui()
+        h_acc, m_acc = self._resolve_plan_team_binding(owner=owner, plan_name=act_name)
+        h_nm = h_acc.get("name", "跟随账号管理") if h_acc else "跟随账号管理"
+        m_nm = m_acc.get("name", "跟随账号管理") if m_acc else "跟随账号管理"
+        self.log(f"👥 已更新计划【{act_name}】固定联刷编队：👑房主={h_nm} / 🙋队员={m_nm}")
+
     def _refresh_stage_plan_ui(self):
         owner = self._get_plan_owner()
         plans = owner.get("stage_plans") or {"默认计划": []}
@@ -10579,6 +11978,7 @@ class MeishiBotGUI:
         enabled = bool(owner.get("stage_plan_enabled", False))
         self.var_stage_plan_enabled.set(enabled)
         self.var_team_follow_plan.set(bool(self.config.get("team_follow_host_plan", True)))
+        self._refresh_stage_plan_team_dropdowns(owner=owner, plan_name=act_name)
 
         if hasattr(self, "plan_name_combo"):
             pnames = list(plans.keys())
@@ -10736,6 +12136,9 @@ class MeishiBotGUI:
             messagebox.showwarning("提示", f"计划【{new_name}】已存在！")
             return
         plans[new_name] = plans.pop(cur)
+        meta_map = owner.get("stage_plan_meta")
+        if isinstance(meta_map, dict) and cur in meta_map:
+            meta_map[new_name] = meta_map.pop(cur)
         owner["active_stage_plan"] = new_name
         owner["stage_plan"] = plans[new_name]
         # 若该计划正在挂机运行中，同步更新后台锁定名，确保无缝衔接
@@ -10769,6 +12172,9 @@ class MeishiBotGUI:
         if not messagebox.askyesno("确认删除", f"确定删除刷关计划【{cur}】吗？"):
             return
         plans.pop(cur, None)
+        meta_map = owner.get("stage_plan_meta")
+        if isinstance(meta_map, dict):
+            meta_map.pop(cur, None)
         nxt = next(iter(plans.keys()))
         owner["active_stage_plan"] = nxt
         owner["stage_plan"] = plans[nxt]
@@ -11803,7 +13209,530 @@ class MeishiBotGUI:
     def _is_active(self, token=None) -> bool:
         if token is None:
             return True
+        if isinstance(token, str) and token.startswith("daily_"):
+            return (
+                bool(getattr(self, "_alive", True))
+                and bool(getattr(self, "_daily_running", False))
+                and (token == getattr(self, "_daily_token", ""))
+            )
         return self.running and (token in self._active_tokens)
+
+    # ==================== 4. 自动签到与公会树施肥引擎 ====================
+    def _get_daily_cfg(self) -> dict:
+        d = self.config.setdefault("daily_routine", {})
+        if not isinstance(d, dict):
+            d = {}
+            self.config["daily_routine"] = d
+        d.setdefault("do_checkin", True)
+        d.setdefault("do_vip", True)
+        d.setdefault("do_fertilize", True)
+        d.setdefault("auto_logout", True)
+        d.setdefault("fertilize_times", 3)
+        if not isinstance(d.get("custom_uv"), dict):
+            d["custom_uv"] = {}
+        return d
+
+    def _save_daily_cfg(self):
+        d = self._get_daily_cfg()
+        if hasattr(self, "var_daily_checkin"):
+            d["do_checkin"] = bool(self.var_daily_checkin.get())
+        if hasattr(self, "var_daily_vip"):
+            d["do_vip"] = bool(self.var_daily_vip.get())
+        if hasattr(self, "var_daily_fertilize"):
+            d["do_fertilize"] = bool(self.var_daily_fertilize.get())
+        if hasattr(self, "var_daily_logout"):
+            d["auto_logout"] = bool(self.var_daily_logout.get())
+        self.save_config()
+
+    def _refresh_daily_pts_label(self):
+        if not self._widget_alive(getattr(self, "lbl_daily_pts", None)):
+            return
+        cuv = self._get_daily_cfg().get("custom_uv") or {}
+        tags = []
+        for k, nm in (("lobby_checkin", "每日签到"), ("lobby_vip", "VIP签到"), ("lobby_guild", "公会")):
+            if k in cuv and len(cuv[k]) == 2:
+                tags.append(f"{nm}:自定义({cuv[k][0]:.2f},{cuv[k][1]:.2f})")
+            else:
+                tags.append(f"{nm}:内置")
+        self.lbl_daily_pts.config(text="入口点位：" + " | ".join(tags))
+        if hasattr(self, "sec_daily_pts") and self._widget_alive(self.sec_daily_pts):
+            self.sec_daily_pts.set_summary("自定义覆盖" if cuv else "内置全分辨率默认")
+
+    def _reset_daily_custom_uv(self):
+        d = self._get_daily_cfg()
+        d["custom_uv"] = {}
+        self.save_config()
+        self._refresh_daily_pts_label()
+        self.log("↺ 已恢复全部自动签到入口为内置全分辨率自适应默认坐标。")
+
+    def _reload_daily_accounts_tree(self):
+        if not self._widget_alive(getattr(self, "tree_daily_accounts", None)):
+            return
+        sel_idx = -1
+        sel = self.tree_daily_accounts.selection()
+        if sel:
+            try:
+                sel_idx = self.tree_daily_accounts.index(sel[0])
+            except Exception:
+                sel_idx = -1
+        self.tree_daily_accounts.delete(*self.tree_daily_accounts.get_children())
+        accs = self.config.setdefault("accounts", [])
+        en_cnt = 0
+        for i, a in enumerate(accs):
+            if "daily_enabled" not in a:
+                a["daily_enabled"] = True
+            if "daily_fertilize" not in a:
+                a["daily_fertilize"] = True
+            if a.get("daily_enabled", True):
+                en_cnt += 1
+            aid = a.get("id", "")
+            st = self._daily_status_map.get(aid, "未执行")
+            ztag = "even" if (i % 2 == 1) else "odd"
+            self.tree_daily_accounts.insert(
+                "",
+                "end",
+                values=(
+                    a.get("name", ""),
+                    a.get("username", ""),
+                    "✅" if a.get("daily_enabled", True) else "—",
+                    "🌳" if a.get("daily_fertilize", True) else "—",
+                    st,
+                ),
+                tags=(ztag,),
+            )
+        children = self.tree_daily_accounts.get_children()
+        if 0 <= sel_idx < len(children):
+            self.tree_daily_accounts.selection_set(children[sel_idx])
+        elif children:
+            self.tree_daily_accounts.selection_set(children[0])
+        if hasattr(self, "sec_daily_accs") and self._widget_alive(self.sec_daily_accs):
+            self.sec_daily_accs.set_summary(f"已选 {en_cnt}/{len(accs)} 个号")
+
+    def _get_selected_daily_account(self):
+        accs = self.config.setdefault("accounts", [])
+        if not accs:
+            return None, -1
+        if self._widget_alive(getattr(self, "tree_daily_accounts", None)):
+            sel = self.tree_daily_accounts.selection()
+            if sel:
+                idx = self.tree_daily_accounts.index(sel[0])
+                if 0 <= idx < len(accs):
+                    return accs[idx], idx
+        return self._get_selected_account()
+
+    def _toggle_daily_account_enabled(self):
+        acc, idx = self._get_selected_daily_account()
+        if not acc:
+            messagebox.showinfo("提示", "请先在【2.账号管理】中添加至少一个账号！")
+            return
+        acc["daily_enabled"] = not bool(acc.get("daily_enabled", True))
+        self.save_config()
+        self._reload_daily_accounts_tree()
+        st = "已加入批量自动签到" if acc["daily_enabled"] else "已移出批量自动签到"
+        self.log(f"📅 账号【{acc.get('name', '')}】{st}。")
+
+    def _toggle_daily_account_fertilize(self):
+        acc, idx = self._get_selected_daily_account()
+        if not acc:
+            messagebox.showinfo("提示", "请先在【2.账号管理】中添加至少一个账号！")
+            return
+        acc["daily_fertilize"] = not bool(acc.get("daily_fertilize", True))
+        self.save_config()
+        self._reload_daily_accounts_tree()
+        st = "开启【施肥公会树+领任务奖】" if acc["daily_fertilize"] else "关闭【施肥公会树】"
+        self.log(f"🌳 账号【{acc.get('name', '')}】已{st}。")
+
+    def _set_all_daily_accounts(self, enabled: bool):
+        accs = self.config.setdefault("accounts", [])
+        for a in accs:
+            a["daily_enabled"] = bool(enabled)
+        self.save_config()
+        self._reload_daily_accounts_tree()
+
+    def _set_daily_status_ui(self, msg: str, acc_id: str = "", acc_state: str = ""):
+        if acc_id and acc_state:
+            self._daily_status_map[acc_id] = acc_state
+
+        def _upd():
+            if self._widget_alive(getattr(self, "lbl_daily_status", None)):
+                self.lbl_daily_status.config(text=f"当前进度：{msg}")
+            if acc_id and acc_state:
+                self._reload_daily_accounts_tree()
+
+        try:
+            self.root.after(0, _upd)
+        except Exception:
+            pass
+
+    def _daily_get_uv(self, key: str):
+        cuv = self._get_daily_cfg().get("custom_uv") or {}
+        if key in cuv and isinstance(cuv[key], (list, tuple)) and len(cuv[key]) == 2:
+            return float(cuv[key][0]), float(cuv[key][1])
+        val = DAILY_BUILTIN_UV[key]
+        return float(val[0]), float(val[1])
+
+    def _daily_uv_to_xy(self, hwnd: int, cap, u: float, v: float, vp_cache: dict = None):
+        vp = self._detect_live_game_viewport_for_hwnd(hwnd, cap, vp_cache=vp_cache)
+        if not vp or len(vp) != 4:
+            vp = list(BUILTIN_STAGE_REF_VP)
+        vx0, vy0, vx1, vy1 = [float(x) for x in vp]
+        vw, vh = max(1.0, vx1 - vx0), max(1.0, vy1 - vy0)
+        return int(round(vx0 + u * vw)), int(round(vy0 + v * vh)), vp
+
+    def _daily_click_uv(self, hwnd: int, cap, u: float, v: float, vp_cache: dict, token, wait_s: float = 0.85, clicks: int = 1):
+        gx, gy, vp = self._daily_uv_to_xy(hwnd, cap, u, v, vp_cache=vp_cache)
+        for ci in range(max(1, int(clicks))):
+            if not self._is_active(token):
+                return gx, gy, vp
+            bg_click_fast(hwnd, gx, gy)
+            if ci + 1 < clicks:
+                self._sleep_interruptible(0.32, token)
+        if wait_s > 0 and self._is_active(token):
+            self._sleep_interruptible(wait_s, token)
+        return gx, gy, vp
+
+    @staticmethod
+    def _classify_guild_task_badge(canvas_img: Image.Image, v_row: float) -> str:
+        """
+        根据左侧任务列表右侧徽章颜色粗判状态（不依赖任务名颜色）：
+        - 'in_progress' : 青蓝色【进行中】
+        - 'claimed'     : 暗灰紫【已领取】
+        - 'claimable'   : 绿/黄/橙高亮【可领取 / 已完成】（优先点击！）
+        """
+        w, h = canvas_img.size
+        x0 = max(0, int(round(w * 0.392)))
+        x1 = min(w, int(round(w * 0.440)))
+        y0 = max(0, int(round(h * (v_row - 0.015))))
+        y1 = min(h, int(round(h * (v_row + 0.015))))
+        if x1 <= x0 + 4 or y1 <= y0 + 4:
+            return "unknown"
+        arr = np.asarray(canvas_img.crop((x0, y0, x1, y1)).convert("RGB"), dtype=np.float32)
+        bright = arr[arr.mean(axis=2) > 90.0]
+        if bright.size == 0:
+            return "unknown"
+        mr, mg, mb = float(bright[:, 0].mean()), float(bright[:, 1].mean()), float(bright[:, 2].mean())
+        sat = float((bright.max(axis=1) - bright.min(axis=1)).mean())
+        # 青蓝【进行中】：实测 B-R≈125, G-R≈102, sat≈125
+        if mb > 180.0 and (mb - mr) > 85.0 and (mg - mr) > 60.0:
+            return "in_progress"
+        # 绿/黄/橙【可领取/已完成】：暖色或亮绿，B 明显较低
+        if ((mg > 140.0 and mb < 135.0) or (mr > 165.0 and mg > 120.0 and mb < 125.0)) and sat > 35.0:
+            return "claimable"
+        # 灰紫【已领取】：实测 R≈173, G≈193, B≈227, G-R≈19, sat≈65
+        if sat < 85.0 and abs(mg - mr) < 40.0:
+            return "claimed"
+        return "unknown"
+
+    @staticmethod
+    def _is_fertilize_task_detail_text(ocr_txt: str) -> bool:
+        """判断右侧任务详情文本是否属于【茁壮成长的大树 / 公会树施肥】任务"""
+        norm = re.sub(r"\s+", "", (ocr_txt or ""))
+        if not norm:
+            return False
+        # 明确排除浇水任务（除非同时写明施肥）
+        if ("生命之水" in norm or "浇水" in norm) and ("施肥" not in norm) and ("茁壮" not in norm):
+            return False
+        return any(kw in norm for kw in ("茁壮", "大树", "施肥", "公会树", "成长的大"))
+
+    def _claim_guild_fertilize_task(self, hwnd: int, cap, vp_cache: dict, token, acc_name: str) -> bool:
+        """
+        在已打开的【公会任务】窗口中智能定位并领取【茁壮成长的大树】(施肥任务)奖励：
+        1. 用离线中文 OCR 实时找左侧【日常任务】标题 Y 坐标（彻底免疫上方发没发会长任务、发了 0~5 条会长任务的位移）；
+        2. 优先点击右侧状态徽章为高亮【可领取】的行，再按第 6 行(常规位置)向两侧扩散点击，
+           每次点击后用 OCR 读取右侧高对比米黄底【任务标题 + 任务目标】核对，彻底免疫左侧任务名字体变色！
+        3. 若当前视口未找到（如会长任务极多导致被顶到下方），自动点击列表下箭头滚动后复查。
+        """
+        scr = cap.capture_full(hwnd)
+        if scr is None or not self._is_active(token):
+            return False
+        vp = self._detect_live_game_viewport_for_hwnd(hwnd, cap, vp_cache=vp_cache)
+        if not vp or len(vp) != 4:
+            return False
+        vx0, vy0, vx1, vy1 = [int(v) for v in vp]
+        vw, vh = max(1, vx1 - vx0), max(1, vy1 - vy0)
+        canvas = scr.crop((vx0, vy0, vx1, vy1))
+
+        # 1) 定位【日常任务】标题纵坐标 v_daily（同时确认【公会任务】窗口确实已打开，避免被弹窗挡住时白等 20 秒！）
+        lx0, ly0, lx1, ly1 = int(vw * 0.08), int(vh * 0.18), int(vw * 0.44), int(vh * 0.88)
+        left_roi = canvas.crop((lx0, ly0, lx1, ly1))
+        found_d, _, cy_d, _ = ocr_find_text_winrt(left_roi, "日常任务", timeout=4.5)
+        if found_d:
+            v_daily = (ly0 + cy_d) / float(vh)
+        else:
+            left_txt = re.sub(r"\s+", "", ocr_read_text_winrt(left_roi, timeout=3.5))
+            if not any(k in left_txt for k in ("任务列表", "会长任务", "日常任务")):
+                self.log(f"⚠ [{acc_name}] 未检测到【公会任务】窗口（可能被弹窗遮挡或未加入公会），立即跳过领奖。")
+                return False
+            v_daily = 0.5005
+
+        row_dv = float(DAILY_BUILTIN_UV["task_row_dv"])
+        vis_rows = []
+        for k in range(1, 10):
+            vr = v_daily + k * row_dv
+            if 0.24 <= vr <= 0.898:
+                vis_rows.append((k, vr))
+
+        # 按“可领取高亮徽章优先 → 第 6 行常规施肥位优先 → 其余行”排序，通常 1 次点击即命中！
+        claimable_vs = []
+        normal_order = [6, 5, 7, 4, 8, 3, 2, 1, 9]
+        by_k = {k: vr for k, vr in vis_rows}
+        for k, vr in vis_rows:
+            if self._classify_guild_task_badge(canvas, vr) == "claimable":
+                claimable_vs.append(vr)
+        probe_list = list(claimable_vs)
+        for k in normal_order:
+            if k in by_k and by_k[k] not in probe_list:
+                probe_list.append(by_k[k])
+
+        def _probe_rows(v_list):
+            claim_u, claim_v = DAILY_BUILTIN_UV["task_claim_btn"]
+            for vr in v_list:
+                if not self._is_active(token):
+                    return False
+                self._daily_click_uv(hwnd, cap, 0.22, vr, vp_cache, token, wait_s=0.45, clicks=1)
+                if not self._is_active(token):
+                    return False
+                scr_now = cap.capture_full(hwnd)
+                if scr_now is None:
+                    continue
+                cv_now = scr_now.crop((vx0, vy0, vx1, vy1))
+                # 右侧任务详情区：米黄底深色大字，WinRT OCR 识别率极高且完全不受左侧字体颜色影响
+                detail_roi = cv_now.crop((int(vw * 0.46), int(vh * 0.16), int(vw * 0.88), int(vh * 0.56)))
+                txt = ocr_read_text_winrt(detail_roi, timeout=4.0)
+                if self._is_fertilize_task_detail_text(txt):
+                    self.log(f"🎁 [{acc_name}] 已精准定位施肥任务【茁壮成长的大树】(v={vr:.3f})，正在点击【领取奖励】...")
+                    self._daily_click_uv(hwnd, cap, claim_u, claim_v, vp_cache, token, wait_s=0.75, clicks=2)
+                    return True
+            return False
+
+        if _probe_rows(probe_list):
+            return True
+
+        # 若上方会长任务过多导致施肥任务被挤出可视区，向下滚动列表后再查底部 4 行
+        if self._is_active(token):
+            sd_u, sd_v = DAILY_BUILTIN_UV["task_scroll_down"]
+            for _ in range(4):
+                if not self._is_active(token):
+                    return False
+                self._daily_click_uv(hwnd, cap, sd_u, sd_v, vp_cache, token, wait_s=0.18, clicks=1)
+            if _probe_rows([0.742, 0.790, 0.838, 0.886]):
+                return True
+
+        self.log(f"⚠ [{acc_name}] 公会任务列表中未匹配到【茁壮成长的大树】（可能今日未加入公会或任务名称变动）。")
+        return False
+
+    def _run_daily_for_single_account(self, acc: dict, token: str, dcfg: dict, progress_prefix: str = "") -> bool:
+        acc_id = acc.get("id") or acc.get("name", "")
+        acc_name = acc.get("name", "未命名账号")
+        with self._runs_lock:
+            if acc_id in self._active_runs:
+                self.log(f"⏭ {progress_prefix}[{acc_name}] 正在后台刷关中，为避免打断挂机已跳过日常签到。")
+                self._set_daily_status_ui(f"{progress_prefix}跳过刷关中的【{acc_name}】", acc_id, "⏭刷关中跳过")
+                return False
+
+        cap = FastWindowCapturer()
+        d_ctx = {
+            "is_team": False,
+            "run_key": f"daily:{acc_id}",
+            "acc": acc,
+            "acc_id": acc_id,
+            "acc_name": acc_name,
+            "role": "solo",
+            "hwnd": 0,
+            "capturer": cap,
+        }
+        cur_hwnd = self._find_hwnd_for_account(acc)
+        if not cur_hwnd or not user32.IsWindow(cur_hwnd):
+            can_auto, why = self._can_auto_launch_and_login(acc)
+            if not can_auto:
+                self.log(f"⚠ {progress_prefix}[{acc_name}] 未打开浏览器且无法自动登录：{why}")
+                self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】缺少登录配置", acc_id, "⚠缺账密/点位")
+                return False
+            self._set_daily_status_ui(f"{progress_prefix}正在自动开启【{acc_name}】浏览器并登录...", acc_id, "⏳登录中")
+            cur_hwnd = self._exec_disconnect_reopen_and_relogin(
+                acc=acc,
+                old_hwnd=0,
+                token=token,
+                ctx=d_ctx,
+                reason="自动签到登号",
+                auto_resume_stage=False,
+                startup_launch=True,
+            )
+            if not self._is_active(token):
+                return False
+            if not cur_hwnd or not user32.IsWindow(cur_hwnd):
+                self.log(f"⚠ {progress_prefix}[{acc_name}] 自动登录未进入主城，跳过该号。")
+                self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】登录失败", acc_id, "⚠登录失败")
+                return False
+        else:
+            d_ctx["hwnd"] = cur_hwnd
+            scr0 = cap.capture_full(cur_hwnd)
+            if scr0 is not None:
+                _, has_pop0, _ = self._detect_home_lobby_state(scr0)
+                if has_pop0 and self._is_active(token):
+                    self._dismiss_home_notice_popup(cur_hwnd, screen=scr0, token=token, ctx=d_ctx)
+
+        if not self._is_active(token):
+            return False
+
+        # 刷新一次实时最新渲染层句柄并探测 16:10 游戏画布；开点前兜底再查一次是否残留【系统提示】弹窗！
+        cur_hwnd = self._find_hwnd_for_account(acc) or cur_hwnd
+        d_ctx["hwnd"] = cur_hwnd
+        scr_chk0 = cap.capture_full(cur_hwnd)
+        if scr_chk0 is not None and self._is_active(token):
+            _, pop_still, _ = self._detect_home_lobby_state(scr_chk0, popup_only=True)
+            if pop_still:
+                self._dismiss_home_notice_popup(cur_hwnd, screen=scr_chk0, token=token, ctx=d_ctx)
+        vp_cache = {}
+        done_tags = []
+
+        # 1) 每日签到（自动按系统当天几号 1~31 推算 7×5 月历格精准落点）
+        if dcfg.get("do_checkin", True) and self._is_active(token):
+            self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】执行每日签到...", acc_id, "📅签到中")
+            ck_u, ck_v = self._daily_get_uv("lobby_checkin")
+            self._daily_click_uv(cur_hwnd, cap, ck_u, ck_v, vp_cache, token, wait_s=1.4, clicks=1)
+            if self._is_active(token):
+                today_day = datetime.date.today().day
+                col = (today_day - 1) % 7
+                row = (today_day - 1) // 7
+                day_u = float(DAILY_BUILTIN_UV["checkin_grid_u0"]) + col * float(DAILY_BUILTIN_UV["checkin_grid_du"])
+                day_v = float(DAILY_BUILTIN_UV["checkin_grid_v0"]) + row * float(DAILY_BUILTIN_UV["checkin_grid_dv"])
+                self.log(f"📅 [{acc_name}] 每日签到：今天 {today_day} 号（第{row + 1}行第{col + 1}列），点击对应签到格...")
+                self._daily_click_uv(cur_hwnd, cap, day_u, day_v, vp_cache, token, wait_s=0.85, clicks=2)
+                xc_u, xc_v = DAILY_BUILTIN_UV["checkin_close"]
+                self._daily_click_uv(cur_hwnd, cap, xc_u, xc_v, vp_cache, token, wait_s=0.75, clicks=1)
+                done_tags.append("每日签到")
+
+        # 2) VIP 每日签到 + VIP 每日工资领取
+        if dcfg.get("do_vip", True) and self._is_active(token):
+            self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】执行 VIP 签到与领工资...", acc_id, "👑VIP签到")
+            vu, vv = self._daily_get_uv("lobby_vip")
+            self._daily_click_uv(cur_hwnd, cap, vu, vv, vp_cache, token, wait_s=1.3, clicks=1)
+            if self._is_active(token):
+                vc_u, vc_v = DAILY_BUILTIN_UV["vip_checkin"]
+                vs_u, vs_v = DAILY_BUILTIN_UV["vip_salary"]
+                vx_u, vx_v = DAILY_BUILTIN_UV["vip_close"]
+                self.log(f"👑 [{acc_name}] 点击 VIP【每日签到】与【每日工资领取】...")
+                self._daily_click_uv(cur_hwnd, cap, vc_u, vc_v, vp_cache, token, wait_s=0.75, clicks=1)
+                self._daily_click_uv(cur_hwnd, cap, vs_u, vs_v, vp_cache, token, wait_s=0.75, clicks=1)
+                self._daily_click_uv(cur_hwnd, cap, vx_u, vx_v, vp_cache, token, wait_s=0.75, clicks=1)
+                done_tags.append("VIP签到")
+
+        # 3) 施肥公会树（×3 次）+ 智能定位领施肥任务奖励
+        want_fert = bool(dcfg.get("do_fertilize", True)) and bool(acc.get("daily_fertilize", True))
+        if want_fert and self._is_active(token):
+            fert_n = max(1, min(10, int(dcfg.get("fertilize_times", 3) or 3)))
+            self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】进入公会花园施肥(×{fert_n})...", acc_id, "🌳施肥中")
+            gu, gv = self._daily_get_uv("lobby_guild")
+            act_u, act_v = DAILY_BUILTIN_UV["guild_activity"]
+            gar_u, gar_v = DAILY_BUILTIN_UV["guild_garden_btn"]
+            fer_u, fer_v = DAILY_BUILTIN_UV["garden_fertilize"]
+            gx_u, gx_v = DAILY_BUILTIN_UV["garden_close"]
+            tsk_u, tsk_v = DAILY_BUILTIN_UV["guild_task_btn"]
+            tx_u, tx_v = DAILY_BUILTIN_UV["task_close"]
+            gmx_u, gmx_v = DAILY_BUILTIN_UV["guild_close"]
+
+            self.log(f"🌳 [{acc_name}] 打开【公会 → 公会活动 → 公会花园】，准备施肥 {fert_n} 次...")
+            self._daily_click_uv(cur_hwnd, cap, gu, gv, vp_cache, token, wait_s=1.5, clicks=1)
+            self._daily_click_uv(cur_hwnd, cap, act_u, act_v, vp_cache, token, wait_s=0.85, clicks=1)
+            self._daily_click_uv(cur_hwnd, cap, gar_u, gar_v, vp_cache, token, wait_s=1.5, clicks=1)
+            for k in range(1, fert_n + 1):
+                if not self._is_active(token):
+                    return False
+                self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】公会树施肥 ({k}/{fert_n})...", acc_id, f"🌳施肥{k}/{fert_n}")
+                self._daily_click_uv(cur_hwnd, cap, fer_u, fer_v, vp_cache, token, wait_s=1.0, clicks=1)
+            self.log(f"✅ [{acc_name}] 公会树施肥 {fert_n} 次已点完，正在打开【公会任务】领取施肥任务奖励...")
+            self._daily_click_uv(cur_hwnd, cap, gx_u, gx_v, vp_cache, token, wait_s=0.8, clicks=1)
+
+            # 打开公会任务 → 智能定位【茁壮成长的大树】领奖
+            self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】定位并领取施肥任务奖励...", acc_id, "🎁领任务奖")
+            self._daily_click_uv(cur_hwnd, cap, act_u, act_v, vp_cache, token, wait_s=0.85, clicks=1)
+            self._daily_click_uv(cur_hwnd, cap, tsk_u, tsk_v, vp_cache, token, wait_s=1.4, clicks=1)
+            if self._is_active(token):
+                self._claim_guild_fertilize_task(cur_hwnd, cap, vp_cache, token, acc_name)
+                self._daily_click_uv(cur_hwnd, cap, tx_u, tx_v, vp_cache, token, wait_s=0.55, clicks=1)
+                self._daily_click_uv(cur_hwnd, cap, gmx_u, gmx_v, vp_cache, token, wait_s=0.55, clicks=1)
+                done_tags.append(f"施肥×{fert_n}+领奖")
+
+        if not self._is_active(token):
+            return False
+
+        # 4) 完成后自动关闭该账号独立浏览器下线
+        if dcfg.get("auto_logout", True):
+            self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】正在安全关闭浏览器下线...", acc_id, "👋下线中")
+            self._close_account_browser(acc=acc, hwnd=cur_hwnd)
+            self._sleep_interruptible(0.9, token)
+            done_tags.append("已下线")
+
+        summary = " / ".join(done_tags) if done_tags else "已完成"
+        self.log(f"✅ {progress_prefix}账号【{acc_name}】自动签到流程完成（{summary}）！")
+        self._set_daily_status_ui(f"{progress_prefix}【{acc_name}】已完成（{summary}）", acc_id, "✅已完成")
+        return True
+
+    def _start_daily_routine(self, batch: bool = True):
+        if self._daily_running:
+            messagebox.showinfo("提示", "自动签到任务正在运行中，如需中止请先点【⏹ 停止】。")
+            return
+        self._save_daily_cfg()
+        dcfg = copy.deepcopy(self._get_daily_cfg())
+        if not (dcfg.get("do_checkin") or dcfg.get("do_vip") or dcfg.get("do_fertilize")):
+            messagebox.showwarning("提示", "请至少勾选一项要执行的日常任务（每日签到 / VIP签到 / 施肥公会树）！")
+            return
+
+        if batch:
+            targets = [a for a in self.config.get("accounts", []) if a.get("daily_enabled", True)]
+            if not targets:
+                messagebox.showwarning("提示", "当前没有勾选任何参与签到的账号，请在下方列表勾选或点【✅全选】！")
+                return
+        else:
+            acc, _ = self._get_selected_daily_account()
+            if not acc:
+                messagebox.showwarning("提示", "请先在【2.账号管理】中添加并选中一个账号！")
+                return
+            targets = [acc]
+
+        self._daily_seq += 1
+        my_tok = f"daily_{self._daily_seq}"
+        self._daily_token = my_tok
+        self._daily_running = True
+        for a in targets:
+            self._daily_status_map[a.get("id", "")] = "⏳排队中"
+        self._reload_daily_accounts_tree()
+        names_str = "、".join(a.get("name", "") for a in targets)
+        self.log(f"🚀 已启动【4.自动签到】（共 {len(targets)} 个账号：{names_str}）...")
+
+        def _worker():
+            ok_cnt = 0
+            try:
+                total = len(targets)
+                for idx, acc in enumerate(targets, 1):
+                    if not self._is_active(my_tok):
+                        break
+                    pfx_i = f"[{idx}/{total}] " if total > 1 else ""
+                    if self._run_daily_for_single_account(acc, my_tok, dcfg, progress_prefix=pfx_i):
+                        ok_cnt += 1
+                if self._is_active(my_tok):
+                    self.log(f"🎉 本轮【4.自动签到】全部结束：成功完成 {ok_cnt}/{len(targets)} 个账号！")
+                    self._set_daily_status_ui(f"🎉 全部完成（成功 {ok_cnt}/{len(targets)} 个账号）")
+                else:
+                    self.log("⏹ 已手动停止【4.自动签到】。")
+                    self._set_daily_status_ui("已手动停止")
+            except Exception as e:
+                self.log(f"⚠ 自动签到执行异常：{e}")
+                self._set_daily_status_ui(f"执行异常：{e}")
+            finally:
+                if self._daily_token == my_tok:
+                    self._daily_running = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _stop_daily_routine(self):
+        if not self._daily_running:
+            self._set_daily_status_ui("当前未在运行")
+            return
+        self._daily_running = False
+        self.log("⏹ 正在中止【4.自动签到】...")
+        self._set_daily_status_ui("正在停止...")
 
     def _ctx_hwnd(self, ctx=None) -> int:
         return int(ctx["hwnd"]) if (ctx and ctx.get("hwnd")) else self.hwnd
@@ -12195,19 +14124,22 @@ class MeishiBotGUI:
             time.sleep(min(0.06, rem))
 
     def _bg_glide_and_click(self, x: int, y: int, hwnd: int = 0):
-        """带虚拟鼠标平滑移入与较长按住时间的点击（专门适配 Flash 角色放置与灵敏度高的控件）"""
+        """带虚拟鼠标平滑移入与较长按住时间的点击（专门适配 Flash 角色放置与灵敏度高的控件，优先走 CDP 零抢焦点通道）"""
         h = int(hwnd or self.hwnd)
-        bg_move(h, max(10, x - 60), y)
-        time.sleep(0.05)
-        bg_move(h, max(10, x - 20), y)
-        time.sleep(0.05)
-        cx, cy = _to_client_xy(h, x, y)
-        lparam = make_lparam(cx, cy)
-        user32.PostMessageW(h, WM_MOUSEMOVE, 0, lparam)
-        time.sleep(0.08)
-        user32.PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-        time.sleep(0.08)
-        user32.PostMessageW(h, WM_LBUTTONUP, 0, lparam)
+        if _CDP_MANAGER.glide_and_click(h, x, y):
+            return
+        with _bg_noactivate_guard(h, settle_s=0.008):
+            bg_move(h, max(10, x - 60), y)
+            time.sleep(0.05)
+            bg_move(h, max(10, x - 20), y)
+            time.sleep(0.05)
+            cx, cy = _to_client_xy(h, x, y)
+            lparam = make_lparam(cx, cy)
+            user32.PostMessageW(h, WM_MOUSEMOVE, 0, lparam)
+            time.sleep(0.08)
+            user32.PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+            time.sleep(0.08)
+            user32.PostMessageW(h, WM_LBUTTONUP, 0, lparam)
 
     def _exec_place_hero(self, wait: bool = True, wait_after: bool = True, token=None, ctx=None):
         hwnd = self._ctx_hwnd(ctx)
@@ -12575,8 +14507,10 @@ class MeishiBotGUI:
         self._card_icon_vec_cache[key] = vec
         return vec
 
-    def _card_slot_icon_score(self, card: dict, hwnd: int, cap):
-        """计算当前画面卡槽位置与已保存卡片图标的 RGB 归一化相关度 (-1~1)；无图标时返回 None"""
+    def _card_slot_icon_score(self, card: dict, hwnd: int, cap, allow_shift: bool = False):
+        """计算当前画面卡槽位置与已保存卡片图标的 RGB 归一化相关度 (-1~1)；无图标时返回 None。
+        allow_shift=True 时额外在 ±14px 局部小窗内搜索最佳匹配，容忍任务栏隐藏/显示导致的轻微画幅偏移，
+        同时对真正的非战斗界面（宝箱/选卡房/主城）依然保持极低得分零误判。"""
         vec = self._get_card_icon_vec(card.get("icon", ""))
         if vec is None:
             return None
@@ -12587,47 +14521,90 @@ class MeishiBotGUI:
         rx = max(24, int(iw * 0.022))
         ry = max(28, int(ih * 0.036))
         cx, cy = int(card["x"]), int(card["y"])
-        crop = cap.capture_roi(hwnd, max(0, cx - rx), max(0, cy - ry), min(iw, cx + rx), min(ih, cy + ry))
-        if crop is None:
+        if not allow_shift:
+            crop = cap.capture_roi(hwnd, max(0, cx - rx), max(0, cy - ry), min(iw, cx + rx), min(ih, cy + ry))
+            if crop is None:
+                return None
+            arr = np.asarray(crop.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR), dtype=np.float32).ravel()
+            arr = arr - float(arr.mean())
+            norm = float(np.linalg.norm(arr))
+            if norm <= 1e-6:
+                return 0.0
+            return float(np.dot(arr / norm, vec))
+        pad = 16
+        bx0, by0 = max(0, cx - rx - pad), max(0, cy - ry - pad)
+        bx1, by1 = min(iw, cx + rx + pad), min(ih, cy + ry + pad)
+        big = cap.capture_roi(hwnd, bx0, by0, bx1, by1)
+        if big is None:
             return None
-        arr = np.asarray(crop.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR), dtype=np.float32).ravel()
-        arr = arr - float(arr.mean())
-        norm = float(np.linalg.norm(arr))
-        if norm <= 1e-6:
-            return 0.0
-        return float(np.dot(arr / norm, vec))
+        bw, bh = big.size
+        win_w, win_h = 2 * rx, 2 * ry
+        best_sc = -1.0
+        for dy in (-14, -7, 0, 7, 14):
+            for dx in (-14, -7, 0, 7, 14):
+                x0 = (cx - rx + dx) - bx0
+                y0 = (cy - ry + dy) - by0
+                x1 = x0 + win_w
+                y1 = y0 + win_h
+                if x0 < 0 or y0 < 0 or x1 > bw or y1 > bh or x1 <= x0 or y1 <= y0:
+                    continue
+                sub = big.crop((x0, y0, x1, y1)).convert("RGB").resize((32, 32), Image.Resampling.BILINEAR)
+                arr = np.asarray(sub, dtype=np.float32).ravel()
+                arr = arr - float(arr.mean())
+                norm = float(np.linalg.norm(arr))
+                if norm <= 1e-6:
+                    sc = 0.0
+                else:
+                    sc = float(np.dot(arr / norm, vec))
+                if sc > best_sc:
+                    best_sc = sc
+                    if best_sc >= 0.55:
+                        return best_sc
+        return best_sc if best_sc > -0.99 else 0.0
 
     def _is_battle_card_bar_visible(self, card: dict, ctx=None) -> bool:
         """
         卡槽视觉指纹锁（专防翻宝箱/结算/房间列表等亮色非战斗界面误点！）：
         - 真实战斗画面（含卡片冷却变灰）时，卡槽与原卡片图标 RGB 相关度通常在 0.70~0.98；
-        - 一旦切到【翻宝箱】或【选卡房间】，顶栏被蓝色边框/其他界面覆盖，相关度骤降到 < 0.35！
-        - 若当前卡因飞过金黄火球短暂低于 0.45，再抽查 1 张距离最远的参考卡；两张都不匹配则 100% 确认已离场，零误点立刻交回阶段识别！
+        - 一旦切到【翻宝箱】或【选卡房间】，顶栏被蓝色边框/其他界面覆盖，全排卡槽相关度骤降到 < 0.30！
+        - 若当前卡因飞过金黄火球或窗口高度微变低于 0.45，先对本卡做 ±14px 局部容偏匹配，再在整排分散抽查
+          最多 4 张参考卡（最左/中左/中右/最右），任意一张命中 >= 0.45 即确认仍在战斗中，彻底消除单参考卡假弹窗死锁！
         """
         hwnd = self._ctx_hwnd(ctx)
         cap = self._ctx_cap(ctx)
-        sc1 = self._card_slot_icon_score(card, hwnd, cap)
+        sc1 = self._card_slot_icon_score(card, hwnd, cap, allow_shift=False)
         if sc1 is None:
             return True
         if sc1 >= 0.45:
             return True
-        # 防止飞向左上角的巨型火苗光球刚好盖住单张卡：抽查距离最远的另一张带图标卡片
+        # 1) 本卡容忍 ±14px 轻微画幅偏移（例如开启/关闭任务栏隐藏导致画布略缩放）
+        sc1_s = self._card_slot_icon_score(card, hwnd, cap, allow_shift=True)
+        if sc1_s is not None and sc1_s >= 0.45:
+            return True
+        # 2) 多参考卡分散投票（覆盖整排最左/中左/中右/最右最多 4 张带图标卡，绝不因单张参考卡被遮挡或微偏而死锁）
         deck = self._ctx_deck(ctx)
-        best_other = None
-        best_dist = -1
-        cx = int(card["x"])
-        for other in deck.get("cards", []):
-            if other is card or other.get("name") == card.get("name"):
-                continue
-            if not other.get("icon"):
-                continue
-            dist = abs(int(other.get("x", 0)) - cx)
-            if dist > best_dist:
-                best_dist = dist
-                best_other = other
-        if best_other is not None:
-            sc2 = self._card_slot_icon_score(best_other, hwnd, cap)
-            if sc2 is not None and sc2 >= 0.45:
+        others = [
+            c for c in deck.get("cards", [])
+            if c is not card and c.get("name") != card.get("name") and c.get("icon")
+        ]
+        if not others:
+            return False
+        others.sort(key=lambda c: int(c.get("x", 0)))
+        if len(others) <= 4:
+            probes = others
+        else:
+            idxs = sorted({0, len(others) // 3, (2 * len(others)) // 3, len(others) - 1})
+            probes = [others[i] for i in idxs]
+        # 优先按离当前卡由远及近抽查，先跑 0.4ms 快速比对，未中再跑 ±14px 容偏比对
+        cx = int(card.get("x", 0))
+        probes.sort(key=lambda c: abs(int(c.get("x", 0)) - cx), reverse=True)
+        for ref_c in probes:
+            sc_r = self._card_slot_icon_score(ref_c, hwnd, cap, allow_shift=False)
+            if sc_r is not None and sc_r >= 0.45:
+                return True
+        for ref_c in probes:
+            sc_rs = self._card_slot_icon_score(ref_c, hwnd, cap, allow_shift=True)
+            if sc_rs is not None and sc_rs >= 0.45:
                 return True
         return False
 
@@ -12927,7 +14904,7 @@ class MeishiBotGUI:
         time.sleep(0.018 if fast else 0.02)
         bg_move(hwnd, gx, gy)
         time.sleep(0.075 if fast else 0.09)
-        rgb_final, b_final, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
+        rgb_final, b_final, orb_final = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
         fire_final = self._read_fire_fast(ctx=ctx) if has_fire_roi else None
         if fire_final is not None:
             ctx_aid = ctx.get("acc_id", "") if ctx else ""
@@ -12937,6 +14914,7 @@ class MeishiBotGUI:
 
         cmp_final = self._compare_slot_darkened(rgb_init, rgb_final)
         stayed_grey_in_cd = cmp_final["darkened"]
+        rechecked_after_orb = False
         # 记录已证实的卡片就绪图像基线（仅当本次确实从亮态成功拿起且非大火球遮挡时更新）
         if ctx is not None and became_grey and rgb_init is not None and b_init > 45.0 and orb_init < 0.45:
             ctx.setdefault("card_ready_rgb", {})[cname] = rgb_init
@@ -12950,14 +14928,26 @@ class MeishiBotGUI:
             and min_drop <= (fire_init - fire_final) <= max_drop
             and (card_cost > 0 or fire_mid_dropped)
         )
+        # 抗飞火球/特效短暂遮挡二次复检：
+        # 紧邻火苗框的卡槽（如 1 号槽法师蛇）在放卡成功入 CD 后，若回点验灰瞬间恰被飞向火苗框的
+        # 火球光效照亮（遮挡 <55% 未触发采集等火球），同时收火抵消了净扣火，极易被误判为退卡。
+        # 等待 0.18s 让火球飘过后复采一次：若此时已暗则确认为放卡成功，若仍亮才判定退卡！
+        if (not stayed_grey_in_cd) and (not fire_still_spent) and (became_grey or orb_final >= 0.08):
+            time.sleep(0.18)
+            rgb_final2, _, _ = self._capture_slot_rgb_roi(cx, cy, ctx=ctx)
+            cmp_final2 = self._compare_slot_darkened(rgb_init, rgb_final2)
+            if cmp_final2["darkened"]:
+                cmp_final = cmp_final2
+                stayed_grey_in_cd = True
+                rechecked_after_orb = True
         if stayed_grey_in_cd or fire_still_spent:
             if ctx is not None:
                 ctx["last_cd_info"] = ""
-            reason = (
-                f"验灰入CD({cmp_final['base_med']:.0f}->{cmp_final['after_med']:.0f},暗{int(cmp_final['dark_frac'] * 100)}%)"
-                if stayed_grey_in_cd
-                else f"回点后净扣火({fire_init}->{fire_final})"
-            )
+            if stayed_grey_in_cd:
+                tag_grey = "火球飘过后验灰入CD" if rechecked_after_orb else "验灰入CD"
+                reason = f"{tag_grey}({cmp_final['base_med']:.0f}->{cmp_final['after_med']:.0f},暗{int(cmp_final['dark_frac'] * 100)}%)"
+            else:
+                reason = f"回点后净扣火({fire_init}->{fire_final})"
             if fast:
                 self.log(f"  {pfx}🔧 [补阵成功/{reason}] 【{cname}】 -> ({gx},{gy})")
             else:
@@ -13866,7 +15856,9 @@ class MeishiBotGUI:
         return (False if has_room_tpl else ok)
 
     def _get_plan_owner_for_ctx(self, ctx=None):
-        """解析该运行上下文应使用的关卡计划归属对象（组队队员开启跟随时自动共享房主计划）"""
+        """解析该运行上下文应使用的关卡计划归属对象（优先读取计划固定编队绑定的 plan_owner；其次队员跟随房主计划）"""
+        if isinstance(ctx, dict) and isinstance(ctx.get("plan_owner"), dict):
+            return ctx["plan_owner"], bool(ctx.get("is_team") and ctx.get("role") == "member")
         if ctx and ctx.get("is_team") and ctx.get("role") == "member":
             if self.config.get("team_follow_host_plan", True):
                 host_id = getattr(self, "_team_host_id", "")
@@ -14561,6 +16553,13 @@ class MeishiBotGUI:
                 tm_bg = th["stop_bg"]
             else:
                 tm_txt = "🤝 组队联刷"
+                if hasattr(self, "_resolve_plan_team_binding"):
+                    _p_own_b = self._get_plan_owner()
+                    _bh, _bm = self._resolve_plan_team_binding(owner=_p_own_b)
+                    if _bh is not None and _bm is not None:
+                        _hn = str(_bh.get("name", ""))[:5]
+                        _mn = str(_bm.get("name", ""))[:5]
+                        tm_txt = f"🤝 联刷[{_hn}+{_mn}]"
                 tm_bg = th["accent"]
             self.btn_team_start.configure(
                 text=tm_txt, bg=tm_bg, fg="#ffffff", activebackground=tm_bg,
@@ -14649,6 +16648,7 @@ class MeishiBotGUI:
 
         # 优先取该账号绑定的独立浏览器窗口，避免切换账号后还没切窗口误拿旧 HWND
         pinned_hwnd = 0
+        needs_auto_launch = False
         if pinned_acc is not None:
             found_h = self._find_hwnd_for_account(pinned_acc)
             if found_h and user32.IsWindow(found_h):
@@ -14656,21 +16656,47 @@ class MeishiBotGUI:
         if not pinned_hwnd:
             if not self.hwnd or not user32.IsWindow(self.hwnd):
                 self._refresh_window_list()
-            pinned_hwnd = int(self.hwnd or 0)
+            cand_self_h = int(self.hwnd or 0)
+            # 若当前已选中具体账号但还没打开该号独立浏览器，确认 self.hwnd 不属于别的账号才允许借用（兼容手动开浏览器单号用法）
+            if cand_self_h and user32.IsWindow(cand_self_h):
+                belongs_other = False
+                if pinned_acc is not None:
+                    p_id = pinned_acc.get("id")
+                    for oa in self.config.get("accounts", []):
+                        if oa.get("id") != p_id:
+                            oh = self._find_hwnd_for_account(oa)
+                            if oh and oh == cand_self_h:
+                                belongs_other = True
+                                break
+                if not belongs_other:
+                    with self._runs_lock:
+                        occupied = any(r.get("hwnd") == cand_self_h for r in self._active_runs.values())
+                    if not occupied:
+                        pinned_hwnd = cand_self_h
         if not pinned_hwnd or not user32.IsWindow(pinned_hwnd):
-            messagebox.showwarning("提示", "尚未检测到该账号的游戏窗口，请先打开独立浏览器或按 F8 锁定窗口！")
-            return
+            can_auto, auto_why = self._can_auto_launch_and_login(pinned_acc)
+            if can_auto:
+                pinned_hwnd = 0
+                needs_auto_launch = True
+            else:
+                messagebox.showwarning(
+                    "提示",
+                    "尚未检测到该账号的游戏窗口，请先打开独立浏览器或按 F8 锁定窗口！\n\n"
+                    f"💡 提示：若想点击【按计划刷关/启动】后自动开启浏览器并后台登录，请先补全：{auto_why}",
+                )
+                return
 
         # 严防两个账号线程抢占同一个游戏窗口 HWND
-        with self._runs_lock:
-            for _, rinfo in self._active_runs.items():
-                if rinfo.get("hwnd") == pinned_hwnd:
-                    messagebox.showwarning(
-                        "窗口已被占用",
-                        f"当前窗口 (HWND:{pinned_hwnd}) 正由账号【{rinfo.get('acc_name') or '另一个账号'}】自动刷关中！\n\n"
-                        f"请先到【5.账号登录】选中【{acc_name or '本账号'}】并点击【🌐启动独立FFBrowser】打开它自己的独立窗口，再启动即可并行单刷。",
-                    )
-                    return
+        if pinned_hwnd:
+            with self._runs_lock:
+                for _, rinfo in self._active_runs.items():
+                    if rinfo.get("hwnd") == pinned_hwnd:
+                        messagebox.showwarning(
+                            "窗口已被占用",
+                            f"当前窗口 (HWND:{pinned_hwnd}) 正由账号【{rinfo.get('acc_name') or '另一个账号'}】自动刷关中！\n\n"
+                            f"请先到【2.账号管理】选中【{acc_name or '本账号'}】并点击【🚀启动FFBrowser】打开它自己的独立窗口，再启动即可并行单刷。",
+                        )
+                        return
 
         # 启动刷关前若画面处于定格状态，自动恢复实时预览
         if getattr(self, "_preview_frozen", False):
@@ -14732,6 +16758,8 @@ class MeishiBotGUI:
                 "capturer": FastWindowCapturer(),
                 "locked_plan_mode": solo_locked_pm,
                 "locked_plan_name": solo_locked_pn,
+                "needs_auto_launch": needs_auto_launch,
+                "auto_launch_delay": 0.0,
             }
             th = threading.Thread(target=self._bot_main_loop, args=(my_token, solo_ctx), daemon=True)
             self._active_runs[cur_key] = {
@@ -14757,10 +16785,11 @@ class MeishiBotGUI:
             self._refresh_stage_plan_ui()
         who = f"账号【{acc_name}】" if acc_name else f"窗口(HWND:{pinned_hwnd})"
         plan_tag = f" / 锁定计划【{solo_locked_pn}】" if (solo_locked_pm and solo_locked_pn) else ""
+        win_tag = "自动开浏览器并登录" if needs_auto_launch else f"HWND:{pinned_hwnd}"
         if total_now >= 2:
-            self.log(f"🚀 已追加启动 {who}（方案：{pinned_deck}{plan_tag} / HWND:{pinned_hwnd}），当前共 {total_now} 个账号并行独立运行中！")
+            self.log(f"🚀 已追加启动 {who}（方案：{pinned_deck}{plan_tag} / {win_tag}），当前共 {total_now} 个账号并行独立运行中！")
         else:
-            self.log(f"🚀 已启动单号后台自动闯关（已锁定 {who} / 方案：{pinned_deck}{plan_tag} / HWND:{pinned_hwnd}），挂机中可直接修改本计划，切去编辑其他计划互不干扰！")
+            self.log(f"🚀 已启动单号后台自动闯关（已锁定 {who} / 方案：{pinned_deck}{plan_tag} / {win_tag}），挂机中可直接修改本计划，切去编辑其他计划互不干扰！")
         th.start()
 
     def toggle_team_bot(self):
@@ -14770,42 +16799,87 @@ class MeishiBotGUI:
             return
 
         accounts = self.config.get("accounts", [])
-        team_accs = [a for a in accounts if a.get("team_enabled", False)]
-        if len(team_accs) < 2:
+        # 优先检查当前刷关计划是否设置了【固定房主 / 固定队员】：
+        # 一旦本计划绑定了固定房主或固定队员，直接按该计划编队启动联刷，无需回【2.账号管理】反复改角色或勾联刷！
+        cur_plan_owner = self._get_plan_owner()
+        cur_plan_name = cur_plan_owner.get("active_stage_plan") or ""
+        bound_host, bound_member = self._resolve_plan_team_binding(owner=cur_plan_owner, plan_name=cur_plan_name)
+        using_plan_team_binding = bool(bound_host is not None or bound_member is not None)
+        plan_role_pairs = []  # [(acc_dict, forced_role_str)]
+        if using_plan_team_binding:
+            used_ids = set()
+            if bound_host is not None:
+                plan_role_pairs.append((bound_host, "host"))
+                used_ids.add(bound_host.get("id"))
+            if bound_member is not None and bound_member.get("id") not in used_ids:
+                plan_role_pairs.append((bound_member, "member"))
+                used_ids.add(bound_member.get("id"))
+            # 若只固定了房主或只固定了队员，自动从【2.账号管理】补齐另一侧账号
+            if bound_host is None:
+                cand_h = next((a for a in accounts if a.get("team_enabled", False) and a.get("role") == "host" and a.get("id") not in used_ids), None)
+                if cand_h is None:
+                    cur_sel_acc, _ = self._get_selected_account()
+                    if cur_sel_acc and cur_sel_acc.get("id") not in used_ids:
+                        cand_h = cur_sel_acc
+                if cand_h is not None:
+                    plan_role_pairs.insert(0, (cand_h, "host"))
+                    used_ids.add(cand_h.get("id"))
+            if bound_member is None:
+                for a in accounts:
+                    if a.get("team_enabled", False) and a.get("id") not in used_ids:
+                        r_fb = a.get("role", "member")
+                        if r_fb == "host":
+                            r_fb = "member"
+                        plan_role_pairs.append((a, r_fb))
+                        used_ids.add(a.get("id"))
+        else:
+            for a in accounts:
+                if a.get("team_enabled", False):
+                    r_a = a.get("role", "solo")
+                    if r_a not in ("host", "member", "solo"):
+                        r_a = "solo"
+                    plan_role_pairs.append((a, r_a))
+
+        if len(plan_role_pairs) < 2:
             messagebox.showwarning(
                 "尚未勾选多开账号",
-                "请先到右侧【5.账号登录】标签页中：\n"
-                "1. 分别选中要同时刷关的账号，点【☑选联刷】打勾（至少 2 个账号）；\n"
-                "2. 点【👑切角色】设置角色：\n"
-                "   • 组队刷同一房：开房号设【👑房主】，小号设【🙋队员】；\n"
-                "   • 各自独立单刷：把参与的号都设为【单刷】，或者直接切号逐个按 F11 随时追加启动！\n"
-                "3. 确认每个号都已用【🌐启动独立FFBrowser】打开各自浏览器窗口。",
+                "你可以用任意一种方式配置联刷账号：\n"
+                "方式 A（推荐 · 按计划固定）：在【3.刷关计划】的【👑固定房主 / 🙋固定队员】下拉框分别选好两个账号；\n"
+                "方式 B（全局账号管理）：在【2.账号管理】选中至少 2 个账号点【☑选联刷】并用【👑切角色】设房主/队员。\n"
+                "并确认每个参与账号都已用【🚀启动FFBrowser】打开独立浏览器窗口。",
             )
             return
 
-        # 校验每个参与账号是否都有自己独立的存活浏览器窗口
-        team_specs = []
+        # 校验每个参与账号的浏览器窗口：尚未打开但已配好账密与登录点位的账号，直接自动开启独立 FFBrowser 并后台登录！
+        team_specs = []  # [acc, role, hwnd, dname, needs_auto_launch, auto_launch_delay]
         missing_wins = []
-        for acc in team_accs:
+        auto_launch_seq = 0
+        for acc, role in plan_role_pairs:
             hwnd = self._find_hwnd_for_account(acc)
+            needs_auto = False
+            launch_delay = 0.0
             if not hwnd or not user32.IsWindow(hwnd):
-                missing_wins.append(acc.get("name", acc.get("id", "未知")))
-                continue
+                can_auto, auto_why = self._can_auto_launch_and_login(acc)
+                if can_auto:
+                    hwnd = 0
+                    needs_auto = True
+                    launch_delay = auto_launch_seq * 1.5
+                    auto_launch_seq += 1
+                else:
+                    missing_wins.append(f"{acc.get('name', acc.get('id', '未知'))}（{auto_why}）")
+                    continue
             decks = acc.get("decks") or {}
             dname = acc.get("active_deck") or ""
             if dname not in decks and decks:
                 dname = next(iter(decks.keys()))
-            role = acc.get("role", "solo")
-            if role not in ("host", "member", "solo"):
-                role = "solo"
-            team_specs.append([acc, role, hwnd, dname])
+            team_specs.append([acc, role, hwnd, dname, needs_auto, launch_delay])
 
         if missing_wins:
             messagebox.showwarning(
                 "部分账号窗口未打开",
-                f"以下已勾选的账号尚未检测到独立浏览器窗口：\n  • "
+                f"以下参与联刷的账号尚未打开浏览器且无法自动登录：\n  • "
                 + "\n  • ".join(missing_wins)
-                + "\n\n请先在【5.账号登录】中选中对应账号并点击【🌐启动独立FFBrowser】打开各自窗口！",
+                + "\n\n请先在【2.账号管理】补全账密与登录点位（即可一键自动开浏览器登录），或手动点【🚀启动FFBrowser】打开各自窗口！",
             )
             return
 
@@ -14820,24 +16894,28 @@ class MeishiBotGUI:
                     self.log(f"💡 检测到有队员但未指定房主，已自动将【{sp[0]['name']}】设为👑房主。")
                     break
 
-        # 防止多个窗口误绑定成同一个 HWND
+        # 防止多个已打开窗口误绑定成同一个 HWND（尚未开启待自动启动的 hwnd=0 各自拥有独立目录与 CDP 端口）
         seen_hwnds = {}
-        for acc, role, hwnd, _ in team_specs:
+        for acc, role, hwnd, _, _, _ in team_specs:
+            if not hwnd:
+                continue
             if hwnd in seen_hwnds:
                 messagebox.showwarning(
                     "窗口冲突",
                     f"账号【{acc['name']}】与【{seen_hwnds[hwnd]}】匹配到了同一个浏览器窗口！\n"
-                    "请确保每个账号都是通过【🌐启动独立FFBrowser】分别启动的独立窗口。",
+                    "请确保每个账号都是通过【🚀启动FFBrowser】分别启动的独立窗口。",
                 )
                 return
             seen_hwnds[hwnd] = acc["name"]
 
         self._on_target_clears_change()
         host_id = next((sp[0]["id"] for sp in team_specs if sp[1] == "host"), "")
+        host_needs_auto = any((sp[1] == "host" and sp[4]) for sp in team_specs)
         member_ids = [sp[0]["id"] for sp in team_specs if sp[1] == "member"]
         inherited_members = []
         with self._team_lock:
             self._team_host_id = host_id
+            self._team_host_auto_launching = bool(host_needs_auto)
             self._team_host_finished = False
             self._team_host_finish_msg = ""
             self._team_stage_seq = 0
@@ -14848,9 +16926,15 @@ class MeishiBotGUI:
             self._team_members_exited.clear()
             self._team_member_ids = list(member_ids)
             self._team_member_ready = {mid: False for mid in member_ids}
-            self._team_status = {sp[0]["name"]: "启动中" for sp in team_specs}
+            self._team_status = {sp[0]["name"]: ("自动登录中" if sp[4] else "启动中") for sp in team_specs}
             host_tgt = self._get_target_clears_for_key(host_id, include_team_fallback=False) if host_id else 0
-            for acc, role, _, _ in team_specs:
+            if using_plan_team_binding and cur_plan_name:
+                pi_b, _, _, pt_b, _ = self._get_active_plan_entry(cur_plan_owner, plan_name=cur_plan_name)
+                if pt_b > 0 and pi_b == -1:
+                    for it_b in (cur_plan_owner.get("stage_plans") or {}).get(cur_plan_name) or []:
+                        it_b["done"] = 0
+                    self.log(f"🔄 计划【{cur_plan_name}】上次已全部完成，本次固定编队联刷已自动重置进度！")
+            for acc, role, _, _, _, _ in team_specs:
                 aid = acc["id"]
                 p_own = self._get_plan_owner(acc)
                 if p_own.get("stage_plan_enabled", False):
@@ -14878,17 +16962,24 @@ class MeishiBotGUI:
             self.running = True
             self.team_running = True
             self.worker_threads = []
-            for acc, role, hwnd, dname in team_specs:
+            for acc, role, hwnd, dname, needs_auto, launch_delay in team_specs:
                 self._run_token += 1
                 my_token = self._run_token
                 self._active_tokens.add(my_token)
                 rkey = acc["id"]
-                if role == "member" and host_acc_obj is not None and self.config.get("team_follow_host_plan", True):
+                if using_plan_team_binding and role in ("host", "member"):
+                    p_own_lk = cur_plan_owner
+                    cur_plan_items = (cur_plan_owner.get("stage_plans") or {}).get(cur_plan_name) or []
+                    lk_pm = bool(cur_plan_owner.get("stage_plan_enabled", False) or len(cur_plan_items) > 0)
+                    lk_pn = cur_plan_name if lk_pm else ""
+                elif role == "member" and host_acc_obj is not None and self.config.get("team_follow_host_plan", True):
                     p_own_lk = self._get_plan_owner(host_acc_obj)
+                    lk_pm = bool(p_own_lk.get("stage_plan_enabled", False))
+                    lk_pn = (p_own_lk.get("active_stage_plan") or "") if lk_pm else ""
                 else:
                     p_own_lk = self._get_plan_owner(acc)
-                lk_pm = bool(p_own_lk.get("stage_plan_enabled", False))
-                lk_pn = (p_own_lk.get("active_stage_plan") or "") if lk_pm else ""
+                    lk_pm = bool(p_own_lk.get("stage_plan_enabled", False))
+                    lk_pn = (p_own_lk.get("active_stage_plan") or "") if lk_pm else ""
                 ctx = {
                     "is_team": True,
                     "run_key": rkey,
@@ -14899,8 +16990,11 @@ class MeishiBotGUI:
                     "hwnd": hwnd,
                     "deck_name": dname,
                     "capturer": FastWindowCapturer(),
+                    "plan_owner": p_own_lk,
                     "locked_plan_mode": lk_pm,
                     "locked_plan_name": lk_pn,
+                    "needs_auto_launch": needs_auto,
+                    "auto_launch_delay": launch_delay,
                 }
                 th = threading.Thread(target=self._bot_main_loop, args=(my_token, ctx), daemon=True)
                 self._active_runs[rkey] = {
@@ -14925,8 +17019,9 @@ class MeishiBotGUI:
 
         r_label_map = {"host": "👑房主", "member": "🙋队员", "solo": "⚡独立单刷"}
         desc_parts = []
-        for acc, role, hwnd, dname in team_specs:
-            desc_parts.append(f"{r_label_map.get(role, role)}:{acc['name']}(方案:{dname}, HWND:{hwnd})")
+        for acc, role, hwnd, dname, needs_auto, _ in team_specs:
+            h_desc = "自动开浏览器登录" if needs_auto else f"HWND:{hwnd}"
+            desc_parts.append(f"{r_label_map.get(role, role)}:{acc['name']}(方案:{dname}, {h_desc})")
         all_solo = all(sp[1] == "solo" for sp in team_specs)
         if all_solo:
             self.log("⚡ 已启动【多账号并行独立单刷】！参与账号：" + " | ".join(desc_parts))
@@ -14954,7 +17049,10 @@ class MeishiBotGUI:
         repair_state = {}
         deferred_queue = []
         bounce_count = 0
+        last_bounced_step_key = None
+        last_bounced_ts = 0.0
         last_retry_log_ts = 0.0
+        last_modal_log_ts = 0.0
         last_wait_fire_log_ts = 0.0
         last_stage_scan_ts = 0.0
         last_auto_login_ts = 0.0
@@ -15016,6 +17114,41 @@ class MeishiBotGUI:
                 self.root.after(0, lambda t=(full_txt or short_txt): self.lbl_bot_progress.config(text=t))
 
         try:
+            # 0. 启动刷关一键自动开启浏览器并后台登录（未开游戏窗口直接点【按计划刷关 / 联刷】自动全包！）
+            if ctx is not None and ctx.get("needs_auto_launch"):
+                launch_delay = float(ctx.get("auto_launch_delay", 0.0) or 0.0)
+                _set_prog("自动开窗登录", f"执行进度：🚀 正在自动开启【{acc_name}】浏览器并后台登录...")
+                if launch_delay > 0.0:
+                    self._sleep_interruptible(launch_delay, my_token)
+                if not self._is_active(my_token):
+                    return
+                try:
+                    launched_h = self._exec_disconnect_reopen_and_relogin(
+                        acc=ctx.get("acc"),
+                        old_hwnd=0,
+                        token=my_token,
+                        ctx=ctx,
+                        reason="启动刷关自动开浏览器登录",
+                        auto_resume_stage=False,
+                        startup_launch=True,
+                    )
+                finally:
+                    ctx["needs_auto_launch"] = False
+                    if is_team and role == "host":
+                        with self._team_lock:
+                            self._team_host_auto_launching = False
+                if not self._is_active(my_token):
+                    return
+                if not launched_h or not user32.IsWindow(launched_h):
+                    self.log(f"{pfx}⚠ 自动开启浏览器并登录未能进入游戏主城，已停止【{acc_name}】本次启动，请检查网络或账号密码后重试。")
+                    return
+                try:
+                    self.root.after(0, self._refresh_window_list)
+                except Exception:
+                    pass
+                last_disconnect_ocr_ts = time.perf_counter()
+                last_home_recover_ts = time.perf_counter()
+
             # 启动前关卡计划 / 预设关卡自动找关进房（已在房间或战斗内则自动跳过，绝不重复折腾！）
             if ctx is not None:
                 ctx.setdefault("team_stage_seq", 0)
@@ -15060,12 +17193,17 @@ class MeishiBotGUI:
                     if (not reopened_on_start) and self._is_active(my_token):
                         if is_team and role == "member":
                             _set_prog("等房主建房")
-                            wait_dl = time.time() + 35.0
+                            with self._team_lock:
+                                h_launching = bool(getattr(self, "_team_host_auto_launching", False))
+                            wait_dl = time.time() + (120.0 if h_launching else 35.0)
                             while self._is_active(my_token) and time.time() < wait_dl:
                                 with self._team_lock:
                                     hr = bool(self._team_host_room_ready)
+                                    h_still_l = bool(getattr(self, "_team_host_auto_launching", False))
                                 if hr:
                                     break
+                                if h_still_l:
+                                    _set_prog("等房主登录建房")
                                 self._sleep_interruptible(0.4, my_token)
                             if self._is_active(my_token):
                                 _set_prog(f"进房:{init_stage.get('name', '')}")
@@ -16050,6 +18188,13 @@ class MeishiBotGUI:
                         if res_status == "modal":
                             self._park_cursor_left(ctx=ctx)
                             last_stage_scan_ts = 0.0
+                            now_md = time.time()
+                            if has_entered_battle and (now_md - last_modal_log_ts >= 6.0):
+                                last_modal_log_ts = now_md
+                                self.log(
+                                    f"{pfx}⏸ [防误点守卫] 顶栏卡槽未匹配或疑似切屏/黑幕弹窗，暂缓第 {step_no} 步【{cname}】等待界面恢复"
+                                    "（若画面正常在战斗中，请检查任务栏/窗口尺寸或点右下角【📐对齐新浏览器坐标】）..."
+                                )
                             self._sleep_interruptible(0.12, my_token)
                             continue
                         if res_status == "unstuck":
@@ -16075,12 +18220,32 @@ class MeishiBotGUI:
                                     place_idx += 1
                                 self._sleep_interruptible(0.15, my_token)
                                 continue
+                            if res_status == "cd" and last_bounced_step_key == (step_no, cname) and (time.perf_counter() - last_bounced_ts) <= 1.25:
+                                # 双保险兜底：刚刚确认就绪并点击后误判退卡（多为连串火球长时间遮挡卡槽），
+                                # 0.2~1.25s 内立刻检测到该卡已进入冷却 CD -> 说明前一次放卡早已成功，立刻推进下一步！
+                                self.log(f"{pfx}✅ 第 {step_no} 步【{cname}】复核已进入冷却CD（前次放卡已生效，仅被火球/特效遮挡），立即继续下一步！")
+                                bounce_count = 0
+                                last_bounced_step_key = None
+                                last_bounced_ts = 0.0
+                                last_place_ok_ts = time.perf_counter()
+                                if is_deferred and deferred_queue:
+                                    deferred_queue.pop(0)
+                                else:
+                                    place_idx += 1
+                                if place_idx >= len(active_steps) and not deferred_queue and not first_pass_done:
+                                    first_pass_done = True
+                                self._sleep_interruptible(0.08, my_token)
+                                continue
                             if res_status == "bounced":
                                 bounce_count += 1
+                                last_bounced_step_key = (step_no, cname)
+                                last_bounced_ts = time.perf_counter()
                                 # 若卡片明明就绪(非CD、火也够)却连续 5 次落不下去退回卡槽，说明该格已被占用/已种过，自动跳过防卡死！
                                 if bounce_count >= 5:
                                     self.log(f"{pfx}⚠ 第 {step_no} 步【{cname}】连续 5 次就绪退卡(该格可能已被占用)，自动进入下一步防卡死！")
                                     bounce_count = 0
+                                    last_bounced_step_key = None
+                                    last_bounced_ts = 0.0
                                     if is_deferred and deferred_queue:
                                         deferred_queue.pop(0)
                                     else:
@@ -16091,6 +18256,8 @@ class MeishiBotGUI:
                                     continue
                             else:
                                 bounce_count = 0
+                                last_bounced_step_key = None
+                                last_bounced_ts = 0.0
                             now_ts = time.time()
                             if now_ts - last_retry_log_ts >= 3.0:
                                 last_retry_log_ts = now_ts
@@ -16102,6 +18269,8 @@ class MeishiBotGUI:
                             continue
 
                         bounce_count = 0
+                        last_bounced_step_key = None
+                        last_bounced_ts = 0.0
                         last_place_ok_ts = time.perf_counter()
                         if is_deferred and deferred_queue:
                             deferred_queue.pop(0)
